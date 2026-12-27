@@ -1,0 +1,228 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    env,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use sentry_core::{Case, TimeRange};
+use sentry_detect::{
+    Credentials, Detector, IpsAlert, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+    PiholeBypass,
+};
+use serde_json::{Value, json};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
+
+const MINUTE: i64 = 60_000_000;
+const MAC: &str = "02:00:5E:00:53:01";
+
+fn alert(fields: &str) -> String {
+    format!(
+        "0|Ubiquiti|UniFi Network|1.0|200|Threat Detected|7|proto=TCP {fields} \
+         UNIFIipsSignature=Example signature UNIFIipsSignatureId=1234 msg=An attempt was detected."
+    )
+}
+
+fn client(url: &str, user: &str, password: &str) -> OpenObserveClient {
+    let config = OpenObserveConfig {
+        url: url.to_owned(),
+        org: "default".into(),
+        credentials: Credentials {
+            user: user.to_owned(),
+            password: password.into(),
+        },
+    };
+    OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap()
+}
+
+/// Answers each query by what it asks for.
+async fn mock(alerts: Value, addresses: Value, dns: Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/default/_search"))
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            let sql = body["query"]["sql"].as_str().unwrap();
+            let hits = if sql.contains("Threat Detected") {
+                &alerts
+            } else if sql.contains("client_mac") {
+                &addresses
+            } else {
+                assert!(sql.contains("\"pihole\""), "{sql}");
+                &dns
+            };
+            ResponseTemplate::new(200).set_body_json(json!({ "hits": hits }))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn queries(server: &MockServer) -> Vec<Value> {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .map(|request| request.body_json::<Value>().unwrap()["query"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_alert_comes_with_dns_from_ten_minutes_either_side() {
+    let time = 100 * MINUTE;
+    let message = alert("src=203.0.113.9 dst=192.168.1.20");
+    let server = mock(
+        json!([{ "_timestamp": time, "message": message }]),
+        json!([]),
+        json!([{ "domain": "a.example", "qtype": "A", "queries": 2, "first_seen": "T", "distance": 1 }]),
+    )
+    .await;
+    let range = TimeRange {
+        start: 95 * MINUTE,
+        end: 115 * MINUTE,
+    };
+
+    let cases = IpsAlert
+        .detect(&client(&server.uri(), "u", "p"), range)
+        .await
+        .unwrap();
+
+    let expected = Case {
+        detector: "ips_alert",
+        key: "1234 192.168.1.20".into(),
+        last_seen: time,
+        lines: vec![
+            message,
+            "T dns client=192.168.1.20 type=A domain=a.example queries=2".into(),
+        ],
+    };
+    assert_eq!(cases, [expected]);
+    let queries = queries(&server).await;
+    // The alert search runs ten minutes behind.
+    assert_eq!(queries[0]["start_time"], 85 * MINUTE);
+    assert_eq!(queries[0]["end_time"], 105 * MINUTE);
+    assert_eq!(queries[1]["start_time"], 90 * MINUTE);
+    assert_eq!(queries[1]["end_time"], 110 * MINUTE);
+}
+
+#[tokio::test]
+async fn a_device_name_cannot_choose_the_device_or_reach_the_sql() {
+    let message = alert("UNIFIsrcClientAlias=x src=10.0.0.9' OR 1=1 src=10.0.0.5");
+    let server = mock(
+        json!([{ "_timestamp": MINUTE, "message": message }]),
+        json!([]),
+        json!([]),
+    )
+    .await;
+    let range = TimeRange { start: 0, end: 1 };
+    let cases = IpsAlert
+        .detect(&client(&server.uri(), "u", "p"), range)
+        .await
+        .unwrap();
+    assert_eq!(cases[0].key, "1234 unknown");
+    assert_eq!(cases[0].lines, [message]);
+    assert_eq!(queries(&server).await.len(), 1);
+}
+
+/// Runs every query on a real OpenObserve with made-up logs. See the README.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn queries_work_on_a_real_openobserve() {
+    let url = env::var("TEST_OPENOBSERVE_URL").unwrap();
+    let user = env::var("TEST_OPENOBSERVE_USER").unwrap();
+    let password = env::var("TEST_OPENOBSERVE_PASSWORD").unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let time = now - 20 * MINUTE;
+
+    let firewall = |src: &str, dst: &str, port: u16, minute: i64| {
+        json!({
+            "_timestamp": time + minute * MINUTE,
+            "log_type": "firewall", "src_ip": src, "dst_ip": dst, "dst_port": port,
+            "message": format!("SRC={src} DST={dst} DPT={port}"),
+        })
+    };
+    let unifi = json!([
+        { "_timestamp": time, "log_type": "system",
+          "message": alert("src=192.168.1.20 dst=203.0.113.9") },
+        { "_timestamp": time, "log_type": "ids_ips",
+          "message": alert(&format!("UNIFIsrcClientMac={MAC}")) },
+        { "_timestamp": time, "message": "0|Ubiquiti|UniFi Network|1.0|203|Blocked by Firewall|4|a=b" },
+        { "_timestamp": time - 60 * MINUTE, "log_type": "client_activity",
+          "client_ip": "192.168.1.30", "client_mac": MAC.to_lowercase(), "message": "joined" },
+        firewall("192.168.1.40", "9.9.9.9", 53, 0),
+        firewall("192.168.1.40", "9.9.9.9", 853, 1),
+        firewall("192.168.1.41", "9.9.9.9", 443, 0),
+        firewall("192.168.1.42", "172.20.0.1", 53, 0),
+        firewall("192.168.1.2", "9.9.9.9", 53, 0),
+        firewall("198.51.100.7", "9.9.9.9", 53, 0),
+    ]);
+    let dns = |client: &str, domain: &str, minute: i64| {
+        json!({
+            "_timestamp": time + minute * MINUTE, "timestamp": format!("minute {minute}"),
+            "action": "query", "client": client, "domain": domain, "qtype": "A",
+        })
+    };
+    let pihole = json!([
+        dns("192.168.1.20", "far.example", -8),
+        dns("192.168.1.20", "near.example", 1),
+        dns("192.168.1.20", "near.example", 2),
+        dns("192.168.1.20", "too-early.example", -11),
+        dns("192.168.1.20", "too-late.example", 11),
+        dns("192.168.1.30", "phone.example", 0),
+    ]);
+    let http = sentry_core::http::client(Duration::from_secs(5)).unwrap();
+    for (stream, rows) in [("unifi", unifi), ("pihole", pihole)] {
+        let request = http
+            .post(format!("{url}/api/default/{stream}/_json"))
+            .basic_auth(&user, Some(&password))
+            .json(&rows);
+        sentry_core::http::send(request).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let client = client(&url, &user, &password);
+    let range = TimeRange {
+        start: now - 60 * MINUTE,
+        end: now,
+    };
+    let mut alerts = IpsAlert.detect(&client, range).await.unwrap();
+    alerts.sort_by(|a, b| a.key.cmp(&b.key));
+    let summary: Vec<(&str, &[String])> = alerts
+        .iter()
+        .map(|case| (case.key.as_str(), &case.lines[1..]))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "1234 02:00:5e:00:53:01",
+                &[
+                    "minute 0 dns client=192.168.1.30 type=A domain=phone.example queries=1"
+                        .to_owned()
+                ][..]
+            ),
+            (
+                "1234 192.168.1.20",
+                &[
+                    "minute 1 dns client=192.168.1.20 type=A domain=near.example queries=2"
+                        .to_owned(),
+                    "minute -8 dns client=192.168.1.20 type=A domain=far.example queries=1"
+                        .to_owned(),
+                ][..]
+            ),
+        ]
+    );
+
+    let bypass = PiholeBypass::new(vec!["192.168.1.2".parse().unwrap()]);
+    let cases = bypass.detect(&client, range).await.unwrap();
+    let expected = Case {
+        detector: "pihole_bypass",
+        key: "192.168.1.40".into(),
+        last_seen: time + MINUTE,
+        lines: vec![
+            "SRC=192.168.1.40 DST=9.9.9.9 DPT=853".into(),
+            "SRC=192.168.1.40 DST=9.9.9.9 DPT=53".into(),
+        ],
+    };
+    assert_eq!(cases, [expected]);
+}

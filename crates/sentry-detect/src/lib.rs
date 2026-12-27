@@ -1,11 +1,15 @@
 //! Finds suspicious activity in logs stored in OpenObserve.
 #![forbid(unsafe_code)]
 
+mod cef;
 mod client;
+mod detectors;
 mod scanner;
+mod sql;
 
 pub use client::{
     Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions, Row, SearchError,
     SearchResult,
 };
+pub use detectors::{IpsAlert, MAX_CASE_LINES, PiholeBypass};
 pub use scanner::{Detector, DetectorFuture, Failure, Scan, ScanOptions, Scanner};

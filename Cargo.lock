@@ -1270,8 +1270,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "secrecy",
  "sentry-core",
+ "sentry-detect",
  "sentry-triage",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -6,7 +6,7 @@ use sentry_core::{
     TimeRange,
     http::{self, HttpError, RetryPolicy, read_json, send},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
@@ -19,6 +19,8 @@ pub enum SearchError {
     Http(#[from] HttpError),
     #[error("OpenObserve returned only part of the results")]
     Partial,
+    #[error("a log row does not have the expected fields: {0}")]
+    UnexpectedRow(#[source] serde_json::Error),
 }
 
 impl SearchError {
@@ -26,6 +28,7 @@ impl SearchError {
         match self {
             Self::Http(error) => error.is_retryable(),
             Self::Partial => true,
+            Self::UnexpectedRow(_) => false,
         }
     }
 }
@@ -67,6 +70,17 @@ pub struct SearchResult {
     pub rows: Vec<Row>,
     /// Whether more rows matched than the limit allowed.
     pub truncated: bool,
+}
+
+impl SearchResult {
+    /// Turns the rows into a type with the expected fields.
+    pub fn parse<T: DeserializeOwned>(self) -> Result<Vec<T>, SearchError> {
+        self.rows
+            .into_iter()
+            .map(|row| serde_json::from_value(Value::Object(row)))
+            .collect::<Result<_, _>>()
+            .map_err(SearchError::UnexpectedRow)
+    }
 }
 
 #[derive(Deserialize)]

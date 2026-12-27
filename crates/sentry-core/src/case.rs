@@ -1,3 +1,5 @@
+use serde::Serialize;
+
 /// A span of time in Unix microseconds. The end is not included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeRange {
@@ -6,7 +8,7 @@ pub struct TimeRange {
 }
 
 /// Something suspicious that a detector found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Case {
     /// Name of the detector that found it.
     pub detector: &'static str,

@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 sentry-core = { path = "crates/sentry-core", version = "0.1.0" }
+sentry-detect = { path = "crates/sentry-detect", version = "0.1.0" }
 sentry-triage = { path = "crates/sentry-triage", version = "0.1.0" }
 
 anyhow = "1.0.105"
