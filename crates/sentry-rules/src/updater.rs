@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use reqwest::Url;
 use sentry_core::{
     StateError, StateFile, TimeRange,
     http::{HttpError, RetryPolicy},
@@ -14,13 +15,16 @@ use thiserror::Error;
 use tracing::{error, info};
 
 use crate::{
-    Archive, ArchiveError, ConvertError, CountError, DownloadError, Level, MINUTE, Rule, Skipped,
-    convert, counter::Counter, download::download, pipelines::Pipelines,
+    Archive, ArchiveError, ConvertError, DownloadError, INTERVAL_MINUTES, Level, MINUTE, Origin,
+    Rule, Sentinel, Skipped, convert, convert_sentinel, counter::Counter, download::download,
+    pipelines::Pipelines,
 };
 
 const FILE_NAME: &str = "rules.json";
 /// Earlier sets that can be restored.
 const MAX_PREVIOUS: usize = 5;
+/// The archive was 10 MB in December 2026.
+const MAX_ARCHIVE: usize = 100 << 20;
 /// The most rows to look at when a rule is tried on past logs.
 const MAX_TEST_ROWS: usize = 1000;
 
@@ -51,6 +55,9 @@ pub enum UpdateError {
 pub struct RuleSet {
     /// The commit in the Sigma repository.
     pub commit: String,
+    /// The commit in Microsoft's repository, if its rules are used.
+    #[serde(default)]
+    pub sentinel_commit: Option<String>,
     pub rules: Vec<Rule>,
 }
 
@@ -65,13 +72,16 @@ pub struct State {
     pub paused: bool,
     /// When the last update finished, in Unix microseconds.
     pub updated_at: Option<i64>,
+    /// When Microsoft's repository was last checked.
+    #[serde(default)]
+    pub sentinel_checked_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct UpdaterOptions {
     /// How much of the past each rule is tried on.
     pub test_period: Duration,
-    /// A medium rule that matches more devices than this is held back.
+    /// A low or medium rule that matches more devices than this is held back.
     pub max_devices: usize,
     pub retry: RetryPolicy,
 }
@@ -90,6 +100,7 @@ impl Default for UpdaterOptions {
 #[derive(Debug)]
 pub struct Report {
     pub commit: String,
+    pub sentinel_commit: Option<String>,
     pub added: Vec<Rule>,
     pub changed: Vec<Rule>,
     pub removed: Vec<Rule>,
@@ -100,10 +111,19 @@ pub struct Report {
     pub skipped: Vec<Skipped>,
 }
 
-/// Keeps the Sigma rules in OpenObserve up to date.
+/// Where to download the rules.
+#[derive(Debug, Clone)]
+pub struct Sources {
+    /// A `.tar.gz` of the Sigma repository.
+    pub sigma: String,
+    /// Microsoft's rules, or `None` to leave them out.
+    pub sentinel: Option<Sentinel>,
+}
+
+/// Keeps the detection rules up to date and running.
 #[derive(Debug, Clone)]
 pub struct Updater {
-    source: String,
+    sources: Sources,
     logs: OpenObserveClient,
     pipelines: Pipelines,
     options: UpdaterOptions,
@@ -113,7 +133,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new(
-        source: String,
+        sources: Sources,
         config: &OpenObserveConfig,
         options: UpdaterOptions,
         state_dir: &Path,
@@ -123,7 +143,7 @@ impl Updater {
             ..OpenObserveOptions::default()
         };
         Ok(Self {
-            source,
+            sources,
             logs: OpenObserveClient::new(config, search)?,
             pipelines: Pipelines::new(config, options.retry.clone())?,
             options,
@@ -138,11 +158,11 @@ impl Updater {
 
     /// Runs the installed rules that OpenObserve cannot run, and stores what
     /// they match. This has to be called every [`crate::INTERVAL_MINUTES`].
-    pub async fn count(&self, now: i64) -> Result<usize, CountError> {
+    pub async fn count(&self, now: i64) -> Result<usize, StateError> {
         let state = self.file.read()?;
         let rules = state.installed.rules.iter();
         self.counter
-            .run(&self.logs, rules.filter(|rule| rule.counts_long()), now)
+            .run(&self.logs, rules.filter(|rule| rule.runs_here()), now)
             .await
     }
 
@@ -160,11 +180,87 @@ impl Updater {
         if state.paused && !dry_run {
             return Err(UpdateError::Paused);
         }
-        let archive = Archive::read(&download(&self.source, &self.options.retry).await?)?;
-        let conversion = convert(&archive)?;
+        let url = Url::parse(&self.sources.sigma)
+            .map_err(|error| DownloadError::from(HttpError::InvalidUrl(error.to_string())))?;
+        let archive = Archive::read(&download(url, MAX_ARCHIVE, &self.options.retry).await?)?;
+        let mut conversion = convert(&archive)?;
+        let sentinel_commit = match &self.sources.sentinel {
+            None => None,
+            Some(sentinel) => match sentinel.download(&self.options.retry).await {
+                Ok((commit, files)) => {
+                    let (rules, skipped) = convert_sentinel(&commit, &files);
+                    conversion.rules.extend(rules);
+                    conversion.skipped.extend(skipped);
+                    state.sentinel_checked_at = Some(now);
+                    Some(commit)
+                }
+                Err(problem) => {
+                    error!(
+                        error = &problem as &dyn std::error::Error,
+                        "could not download Microsoft's rules, keeping the installed ones"
+                    );
+                    let old = state.installed.rules.iter();
+                    conversion
+                        .rules
+                        .extend(old.filter(|rule| rule.origin == Origin::Sentinel).cloned());
+                    state.installed.sentinel_commit.clone()
+                }
+            },
+        };
+        let (rules, held_back) = self.choose(&state, conversion.rules, now).await?;
+        let next = RuleSet {
+            commit: archive.commit,
+            sentinel_commit,
+            rules,
+        };
+        let report = compare(&state.installed, &next, held_back, conversion.skipped);
+        if dry_run {
+            check_count(&state.installed, &next)?;
+            return Ok(report);
+        }
+        state.updated_at = Some(now);
+        self.apply(state, next).await?;
+        Ok(report)
+    }
+
+    /// Updates only Microsoft's rules. Returns `None` if there is nothing new.
+    pub async fn update_sentinel(&self, now: i64) -> Result<Option<Report>, UpdateError> {
+        let mut state = self.file.read()?;
+        let Some(sentinel) = &self.sources.sentinel else {
+            return Ok(None);
+        };
+        if state.paused {
+            return Err(UpdateError::Paused);
+        }
+        let commit = sentinel.commit(&self.options.retry).await?;
+        if state.installed.sentinel_commit.as_ref() == Some(&commit) {
+            state.sentinel_checked_at = Some(now);
+            self.file.write(&state)?;
+            return Ok(None);
+        }
+        let files = sentinel.files_of(&commit, &self.options.retry).await?;
+        let (rules, skipped) = convert_sentinel(&commit, &files);
+        let (new, held_back) = self.choose(&state, rules, now).await?;
+        let mut next = state.installed.clone();
+        next.sentinel_commit = Some(commit);
+        next.rules.retain(|rule| rule.origin != Origin::Sentinel);
+        next.rules.extend(new);
+        let report = compare(&state.installed, &next, held_back, skipped);
+        state.sentinel_checked_at = Some(now);
+        self.apply(state, next).await?;
+        Ok(Some(report))
+    }
+
+    /// Splits rules into those to install, and those to hold back and why.
+    async fn choose(
+        &self,
+        state: &State,
+        candidates: Vec<Rule>,
+        now: i64,
+    ) -> Result<(Vec<Rule>, Vec<(Rule, String)>), UpdateError> {
         let mut held_back = Vec::new();
         let mut rules = Vec::new();
-        for rule in conversion.rules {
+        for rule in candidates {
             if state.disabled.contains(&rule.id) {
                 held_back.push((rule, "you turned it off".into()));
             } else if let Some(reason) = self.problem(&rule, now).await? {
@@ -173,23 +269,12 @@ impl Updater {
                 rules.push(rule);
             }
         }
-        // Rules that the user turned off are gone from the installed set too.
-        let installed = state.installed.rules.len();
-        if rules.is_empty() || rules.len() * 2 < installed {
-            return Err(UpdateError::TooFewRules {
-                new: rules.len(),
-                installed,
-            });
-        }
+        Ok((rules, held_back))
+    }
 
-        let next = RuleSet {
-            commit: archive.commit,
-            rules,
-        };
-        let report = compare(&state.installed, &next, held_back, conversion.skipped);
-        if dry_run {
-            return Ok(report);
-        }
+    /// Installs a set and remembers the one before it.
+    async fn apply(&self, mut state: State, next: RuleSet) -> Result<(), UpdateError> {
+        check_count(&state.installed, &next)?;
         self.replace(&state.installed, &next).await?;
         let old = std::mem::replace(&mut state.installed, next);
         if !old.rules.is_empty() && old.rules != state.installed.rules {
@@ -197,9 +282,7 @@ impl Updater {
             let extra = state.previous.len().saturating_sub(MAX_PREVIOUS);
             state.previous.drain(..extra);
         }
-        state.updated_at = Some(now);
-        self.file.write(&state)?;
-        Ok(report)
+        Ok(self.file.write(&state)?)
     }
 
     /// Restores the set before the current one and pauses updates, because the
@@ -259,7 +342,7 @@ impl Updater {
         }
         // A serious rule is never held back for this. If it matches many
         // devices, that may be the attack.
-        if rule.level == Level::Medium && devices.len() > self.options.max_devices {
+        if rule.level <= Level::Medium && devices.len() > self.options.max_devices {
             return Ok(Some(format!(
                 "it matched {} devices in the past logs",
                 devices.len()
@@ -272,7 +355,7 @@ impl Updater {
     /// that much at once, as it will when it runs.
     fn test_ranges(&self, rule: &Rule, now: i64) -> Vec<TimeRange> {
         let whole = micros(self.options.test_period);
-        let step = if rule.counts_long() {
+        let step = if rule.period_minutes > INTERVAL_MINUTES {
             i64::from(rule.period_minutes) * MINUTE
         } else {
             whole
@@ -306,7 +389,7 @@ impl Updater {
     /// Makes the pipelines in OpenObserve match `set`.
     async fn install(&self, set: &RuleSet) -> Result<(), HttpError> {
         let mut existing = self.pipelines.list().await?;
-        for rule in set.rules.iter().filter(|rule| !rule.counts_long()) {
+        for rule in set.rules.iter().filter(|rule| !rule.runs_here()) {
             match existing.remove(&rule.id) {
                 Some(old) if old.runs(rule) => {}
                 Some(old) => self.pipelines.update(&old, rule).await?,
@@ -318,6 +401,16 @@ impl Updater {
         }
         Ok(())
     }
+}
+
+/// Refuses a set that lost most of its rules. Those that the user turned off
+/// are gone from the installed set too.
+fn check_count(installed: &RuleSet, next: &RuleSet) -> Result<(), UpdateError> {
+    let (new, installed) = (next.rules.len(), installed.rules.len());
+    if new == 0 || new * 2 < installed {
+        return Err(UpdateError::TooFewRules { new, installed });
+    }
+    Ok(())
 }
 
 fn micros(duration: Duration) -> i64 {
@@ -337,6 +430,7 @@ fn compare(
         .collect();
     let mut report = Report {
         commit: new.commit.clone(),
+        sentinel_commit: new.sentinel_commit.clone(),
         added: Vec::new(),
         changed: Vec::new(),
         removed: Vec::new(),

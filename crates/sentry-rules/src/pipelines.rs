@@ -7,11 +7,12 @@ use sentry_detect::{Credentials, OpenObserveConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::Rule;
+use crate::{Origin, Rule};
 
 /// Where OpenObserve stores the matches.
 pub const ALERT_STREAM: &str = "sigma_alerts";
-/// How often each rule runs, and how much time each run covers.
+/// How often a Sigma rule runs, and how much time each run covers. Those that
+/// count over a longer time are the exception.
 pub const INTERVAL_MINUTES: u32 = 15;
 /// Leaves time for the logs to arrive.
 pub(crate) const DELAY_MINUTES: u32 = 2;
@@ -29,11 +30,12 @@ pub(crate) struct Installed {
     version: i64,
     enabled: bool,
     sql: String,
+    period: Option<u32>,
 }
 
 impl Installed {
     pub(crate) fn runs(&self, rule: &Rule) -> bool {
-        self.sql == limited(rule)
+        self.sql == limited(rule) && self.period == Some(rule.period_minutes)
     }
 }
 
@@ -64,6 +66,12 @@ struct Listed {
 #[derive(Deserialize)]
 struct Source {
     query_condition: Option<Query>,
+    trigger_condition: Option<Trigger>,
+}
+
+#[derive(Deserialize)]
+struct Trigger {
+    period: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +113,7 @@ impl Pipelines {
                     version: item.version,
                     enabled: item.enabled,
                     sql: item.source.query_condition?.sql?,
+                    period: item.source.trigger_condition.and_then(|t| t.period),
                 };
                 Some((id, installed))
             })
@@ -146,13 +155,17 @@ impl Pipelines {
     }
 
     fn body(&self, rule: &Rule, pipeline_id: &str, version: i64, enabled: bool) -> Value {
+        let publisher = match rule.origin {
+            Origin::Sigma => "Sigma",
+            Origin::Sentinel => "Microsoft Sentinel",
+        };
         json!({
             "pipeline_id": pipeline_id,
             "version": version,
             "enabled": enabled,
             "org": self.org,
             "name": format!("{PREFIX}{}", rule.id),
-            "description": format!("Sigma, {}: {}", rule.level.as_str(), rule.title),
+            "description": format!("{publisher}, {}: {}", rule.level.as_str(), rule.title),
             "source": { "source_type": "realtime" },
             "nodes": [
                 {
@@ -167,8 +180,8 @@ impl Pipelines {
                         "delay": DELAY_MINUTES,
                         "query_condition": { "type": "sql", "sql": limited(rule) },
                         "trigger_condition": {
-                            "period": INTERVAL_MINUTES,
-                            "frequency": INTERVAL_MINUTES,
+                            "period": rule.period_minutes,
+                            "frequency": rule.period_minutes,
                             "frequency_type": "minutes",
                             "operator": ">=",
                             "threshold": 1,

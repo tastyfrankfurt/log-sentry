@@ -45,10 +45,11 @@ pub enum ConvertError {
     Fields(String),
 }
 
-/// Low and informational rules are not used, so they have no level here.
+/// Sigma's low and informational rules are not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
+    Low,
     Medium,
     High,
     Critical,
@@ -57,6 +58,7 @@ pub enum Level {
 impl Level {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
             Self::Critical => "critical",
@@ -64,27 +66,39 @@ impl Level {
     }
 }
 
-/// A Sigma rule as a search. Each row it returns is one device and target.
+/// Who publishes a rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    #[default]
+    Sigma,
+    Sentinel,
+}
+
+/// A rule as a search. Each row it returns is one device and target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub id: String,
     pub title: String,
     pub level: Level,
     pub sql: String,
-    /// How much time one run covers.
-    #[serde(default = "default_period")]
+    /// How much time one run covers. In a pipeline, also how often it runs.
+    #[serde(default = "default_minutes")]
     pub period_minutes: u32,
+    #[serde(default)]
+    pub origin: Origin,
 }
 
 impl Rule {
-    /// Whether log-sentry has to run it, because it counts over more time than
-    /// a pipeline in OpenObserve covers.
-    pub fn counts_long(&self) -> bool {
-        self.period_minutes > INTERVAL_MINUTES
+    /// Whether log-sentry has to run it. A pipeline in OpenObserve covers each
+    /// period once, so one for a Sigma rule that counts over a day would only
+    /// run at midnight.
+    pub fn runs_here(&self) -> bool {
+        self.origin == Origin::Sigma && self.period_minutes > INTERVAL_MINUTES
     }
 }
 
-fn default_period() -> u32 {
+fn default_minutes() -> u32 {
     INTERVAL_MINUTES
 }
 
@@ -99,6 +113,20 @@ pub struct Skipped {
 pub struct Conversion {
     pub rules: Vec<Rule>,
     pub skipped: Vec<Skipped>,
+}
+
+/// The search in `firewall_events.sql`.
+pub(crate) fn firewall_events() -> String {
+    one_line(FIREWALL_EVENTS)
+}
+
+/// A search without its comments and line breaks.
+pub(crate) fn one_line(sql: &str) -> String {
+    sql.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("--"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The kinds of log that rules are used for.
@@ -150,12 +178,7 @@ impl Stream {
         match self {
             Self::Pihole => "\"pihole\" WHERE action = 'query'".into(),
             Self::Unifi => {
-                let events: Vec<&str> = FIREWALL_EVENTS
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.starts_with("--"))
-                    .collect();
-                format!("({}) WHERE action IS NOT NULL", events.join(" "))
+                format!("({}) WHERE action IS NOT NULL", firewall_events())
             }
         }
     }
@@ -319,6 +342,7 @@ impl Converter {
                 level,
                 sql,
                 period_minutes,
+                origin: Origin::Sigma,
             },
             // Two rules can count the same rows in different ways.
             format!("{condition} {counting:?}"),
@@ -354,7 +378,8 @@ impl Converter {
         let [device, target, detail] = self.stream.columns();
         let source = self.stream.source();
         format!(
-            "SELECT max(_timestamp) AS _timestamp, min(_timestamp) AS first_seen, \
+            "SELECT max(_timestamp) AS _timestamp, max(_timestamp) AS last_seen, \
+             min(_timestamp) AS first_seen, \
              {device} AS device, {target} AS target, {detail} AS detail, \
              count(*) AS matches, {constants} \
              FROM {source} AND ({condition}) \
@@ -392,7 +417,8 @@ impl Converter {
         let more_than = counting.more_than;
         let source = self.stream.source();
         Ok(format!(
-            "SELECT max(last_seen) AS _timestamp, min(first_seen) AS first_seen, \
+            "SELECT max(last_seen) AS _timestamp, max(last_seen) AS last_seen, \
+             min(first_seen) AS first_seen, \
              device, CAST(NULL AS VARCHAR) AS target, \
              CAST(max(counted) AS VARCHAR) || {what} AS detail, \
              sum(matches) AS matches, {constants} \
@@ -453,7 +479,7 @@ fn about(rule: &SigmaRule) -> String {
 }
 
 /// Removes control characters and limits the length.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -463,7 +489,7 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-fn is_uuid(text: &str) -> bool {
+pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(index, character)| match index {
             8 | 13 | 18 | 23 => character == '-',

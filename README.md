@@ -70,12 +70,12 @@ docker compose --profile rules run --rm --build rules rules update --dry-run
 docker compose --profile rules up -d rules
 ```
 
-Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`. It sends no log data there.
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com` and `raw.githubusercontent.com`. It sends no log data there.
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
 - **Blocked connections:** UniFi stores these as text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
-- **Held back:** a rule that OpenObserve rejects, and a medium rule that matched more than 5 devices in the last 7 days.
+- **Held back:** a rule that OpenObserve rejects, and a low or medium rule that matched more than 5 devices in the last 7 days.
 - **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.
 - **Turned off in OpenObserve:** a pipeline that you turn off there stays off.
 
@@ -89,7 +89,25 @@ Run the other commands in the running container, for example `docker compose exe
 | `rules resume` | Lets updates continue. |
 | `rules disable <id>`, `rules enable <id>` | Turns a rule off for good, or lets the next update add it again. |
 
-The rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
+The Sigma rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
+
+### Microsoft Sentinel's rules
+
+log-sentry also downloads Microsoft's rules for network connections, [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials), which are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules could be used:
+
+| Rule | What it finds |
+|---|---|
+| Potential beaconing activity | A device that contacts the same internet address at a fixed interval, as malware does to get its orders. Many normal apps do this too. |
+| Port scan detected | An internet address that tries more than 50 ports in 5 minutes |
+| Network port sweep | An internet address that tries one port on more than 20 of your addresses |
+| Remote Desktop brute force | An internet address that is blocked on port 3389 at least 25 times in 5 minutes |
+| Excessive failed connections | More than 5000 blocked connections from one address in 5 minutes |
+
+- **OpenObserve runs them once an hour**, each time on the hour before.
+- **Slow beacons:** Microsoft's beaconing rule needs more than 15 connections in an hour, and misses devices that make other connections in between. So log-sentry also installs a changed version, "counted per day". It runs once a day, at midnight UTC, and looks at the time between connections with the same address and port. That finds connections up to about 90 minutes apart. Neither version finds malware that varies its timing.
+- **They only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
+- **If the download fails**, the installed ones stay.
+- **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
 
 ### Review of the matches
 
@@ -275,7 +293,7 @@ cargo test -p sentry-detect --test detectors -- --ignored
 | `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
 | `detection` | Every check and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
 | `model_server` | The model client copes with any answer from the model server. |
-| `sigma_rule` | Text in a downloaded Sigma rule never leaves its quotes in the SQL. |
+| `sigma_rule`, `sentinel_rule` | Text in a downloaded rule never leaves its quotes in the SQL. |
 
 Every target also fails on a panic, an integer overflow or a hang.
 

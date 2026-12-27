@@ -54,3 +54,9 @@ name = "sigma_rule"
 path = "fuzz_targets/sigma_rule.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "sentinel_rule"
+path = "fuzz_targets/sentinel_rule.rs"
+test = false
+bench = false

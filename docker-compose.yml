@@ -84,6 +84,7 @@ services:
       LOG_SENTRY_STATE_DIR: /state
       OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      LOG_SENTRY_SENTINEL_RULES: ${LOG_SENTRY_SENTINEL_RULES:-true}
       OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
       OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
     secrets: [openobserve_rules_password]
