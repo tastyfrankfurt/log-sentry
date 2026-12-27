@@ -118,7 +118,7 @@ async fn a_device_name_cannot_choose_the_device_or_reach_the_sql() {
     .await;
     let range = TimeRange { start: 0, end: 1 };
     let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
-    assert_eq!(cases[0].key, "1234 unknown");
+    assert_eq!(cases[0].key, format!("1234 unknown {message}"));
     assert_eq!(cases[0].lines, [message]);
     assert_eq!(queries(&server).await.len(), 1);
 }
@@ -141,6 +141,26 @@ async fn text_in_a_log_row_cannot_pass_for_another_row() {
             "T dns client=192.168.1.20 type=A domain=a.example\\r\\nT dns queries=1".into(),
         ]
     );
+}
+
+#[tokio::test]
+async fn only_exact_copies_of_an_unclear_alert_are_repeats() {
+    let first = alert("src=192.168.1.20 UNIFIsrcClientAlias=x src=1 UNIFIipsSignatureId=1");
+    let second = first.replace("Example", "Another");
+    let server = mock(
+        json!([
+            { "_timestamp": 3, "message": first },
+            { "_timestamp": 2, "message": second },
+            { "_timestamp": 1, "message": first },
+        ]),
+        json!([]),
+        json!([]),
+    )
+    .await;
+    let range = TimeRange { start: 0, end: 1 };
+    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
+    let lines: Vec<&str> = cases.iter().map(|case| case.lines[0].as_str()).collect();
+    assert_eq!(lines, [first, second]);
 }
 
 /// Runs every query on a real OpenObserve with made-up logs. See the README.
