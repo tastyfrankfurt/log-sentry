@@ -52,6 +52,15 @@ The first digest seen for a model is saved. If it changes later, both commands w
 
 The context size is fixed at 8192 tokens, because changing it makes the server reload the model.
 
+## Releasing
+
+1. Set the new version in `Cargo.toml`: `version` under `[workspace.package]`, and the same number on each `sentry-*` line under `[workspace.dependencies]`.
+2. Run `cargo check` so that `Cargo.lock` picks it up.
+3. If you want to write the release notes yourself, put them in `.github/release-notes/v<version>.md`. Otherwise GitHub writes them from the merged pull requests.
+4. Merge to `main`.
+
+When the checks pass, CI tags `v<version>` and publishes a [release](https://github.com/tastyfrankfurt/log-sentry/releases) with a Linux x86-64 binary, and pushes the Docker image to `ghcr.io/tastyfrankfurt/log-sentry`. The release notes give the image's digest. Nothing is published if that version is already released.
+
 ## Development
 
 ```sh
