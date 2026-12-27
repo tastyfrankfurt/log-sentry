@@ -13,6 +13,8 @@ permissions:
 env:
   # cargo-fuzz needs nightly. Nothing else here does.
   RUSTUP_TOOLCHAIN: nightly-2026-12-27
+  # The ready-made cargo-fuzz picks musl by itself, which sanitizers do not support.
+  TARGET: x86_64-unknown-linux-gnu
 
 jobs:
   fuzz:
@@ -27,7 +29,7 @@ jobs:
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-fuzz@0.13.2
-      - run: cargo fuzz build --fuzz-dir crates/sentry-fuzz
+      - run: cargo fuzz build --target "$TARGET" --fuzz-dir crates/sentry-fuzz
       # These logs are public, so a failure names the target and not the input
       # that caused it. Run the target locally to find that.
       - name: Run every target
@@ -35,7 +37,7 @@ jobs:
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && 60 || 900 }}
         run: |
           fuzz() {
-            if cargo fuzz run --fuzz-dir crates/sentry-fuzz "$1" -- \
+            if cargo fuzz run --target "$TARGET" --fuzz-dir crates/sentry-fuzz "$1" -- \
               -max_total_time="$SECONDS_EACH" -timeout=10 -print_final_stats=1 > "$1.log" 2>&1; then
               echo "$1: $(grep number_of_executed_units "$1.log")"
             else
