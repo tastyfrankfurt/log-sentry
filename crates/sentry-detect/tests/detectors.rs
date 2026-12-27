@@ -149,6 +149,8 @@ async fn queries_work_on_a_real_openobserve() {
         { "_timestamp": time, "message": "0|Ubiquiti|UniFi Network|1.0|203|Blocked by Firewall|4|a=b" },
         { "_timestamp": time - 60 * MINUTE, "log_type": "client_activity",
           "client_ip": "192.168.1.30", "client_mac": MAC.to_lowercase(), "message": "joined" },
+        { "_timestamp": time, "log_type": "firewall", "dst_ip": "9.9.9.9", "dst_port": 53,
+          "message": "[RULE] DESCR=\"x\" IN=vpn OUT=wan MAC= SRC=192.168.1.43 DST=9.9.9.9 DPT=53" },
         firewall("192.168.1.40", "9.9.9.9", 53, 0),
         firewall("192.168.1.40", "9.9.9.9", 853, 1),
         firewall("192.168.1.41", "9.9.9.9", 443, 0),
@@ -214,7 +216,10 @@ async fn queries_work_on_a_real_openobserve() {
     );
 
     let bypass = PiholeBypass::new(vec!["192.168.1.2".parse().unwrap()]);
-    let cases = bypass.detect(&client, range).await.unwrap();
+    let mut cases = bypass.detect(&client, range).await.unwrap();
+    let no_src_ip = cases.pop().unwrap();
+    assert_eq!(no_src_ip.key, "192.168.1.43");
+    assert_eq!(no_src_ip.lines.len(), 1);
     let expected = Case {
         detector: "pihole_bypass",
         key: "192.168.1.40".into(),
