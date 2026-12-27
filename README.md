@@ -134,4 +134,4 @@ cargo +nightly fuzz run --fuzz-dir crates/sentry-fuzz detection
 
 It runs until it finds a problem or you stop it. To stop after ten minutes, add `-- -max_total_time=600`. A failing input is saved in `crates/sentry-fuzz/artifacts`, which Git ignores. If it shows a way to attack log-sentry, do not post it in a public issue.
 
-CI runs every target for a minute on each pull request and for 15 minutes once a week.
+CI runs every target for a minute on each pull request and after each merge, and for 15 minutes once a week.

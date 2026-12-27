@@ -1,7 +1,10 @@
 name: Fuzz
 
-# Short on pull requests, longer once a week. The release job does not need it.
+# Short on main and pull requests, longer once a week. The release job does not
+# need it. The badge in the README shows the latest run on main.
 on:
+  push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "0 2 * * 1"
@@ -34,7 +37,7 @@ jobs:
       # that caused it. Run the target locally to find that.
       - name: Run every target
         env:
-          SECONDS_EACH: ${{ github.event_name == 'pull_request' && 60 || 900 }}
+          SECONDS_EACH: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 60 || 900 }}
         run: |
           fuzz() {
             if cargo fuzz run --target "$TARGET" --fuzz-dir crates/sentry-fuzz "$1" -- \
@@ -45,8 +48,10 @@ jobs:
               return 1
             fi
           }
+          targets=$(cargo fuzz list --fuzz-dir crates/sentry-fuzz)
+          [ -n "$targets" ] || { echo "::error::There are no targets to run."; exit 1; }
           pids=()
-          for target in $(cargo fuzz list --fuzz-dir crates/sentry-fuzz); do
+          for target in $targets; do
             fuzz "$target" &
             pids+=($!)
           done
