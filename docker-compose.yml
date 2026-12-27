@@ -1,0 +1,46 @@
+name: log-sentry
+
+services:
+  # Only started with the "ollama" profile. Leave the profile off and set
+  # LOG_SENTRY_SERVER_URL to use another Ollama-compatible server.
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "1"
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama:/root/.ollama
+
+  log-sentry:
+    build: .
+    image: log-sentry:local
+    restart: unless-stopped
+    command: ["preload", "--watch"]
+    environment:
+      LOG_SENTRY_SERVER_URL: ${LOG_SENTRY_SERVER_URL:-http://ollama:11434}
+      LOG_SENTRY_STATE_DIR: /state
+    # Lets the container reach a model server running directly on this computer.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - state:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/sentry-cli", "health"]
+      interval: 60s
+      timeout: 30s
+      start_period: 30m
+
+volumes:
+  # External, so "docker compose down -v" cannot delete the downloaded model.
+  # Create it once with: docker volume create log-sentry_ollama
+  ollama:
+    name: log-sentry_ollama
+    external: true
+  state:

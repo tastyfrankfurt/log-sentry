@@ -1,0 +1,25 @@
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "openssl", reason = "rustls is used for TLS" },
+    { crate = "openssl-sys", reason = "rustls is used for TLS" },
+    { crate = "native-tls", reason = "rustls is used for TLS" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
