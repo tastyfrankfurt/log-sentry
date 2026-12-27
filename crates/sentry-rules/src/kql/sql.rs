@@ -27,7 +27,8 @@ const COLUMNS: [(&str, bool); 13] = [
     ("SrcBytes", false),
     ("DstBytes", false),
 ];
-const PRIVATE: &str =
+/// Addresses on a home network.
+pub(crate) const PRIVATE: &str =
     r"^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|[fF][cCdD]|[fF][eE][89aAbB]|::1$)";
 const NOT_DETAILS: [&str; 5] = [
     "TimeGenerated",

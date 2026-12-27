@@ -6,7 +6,7 @@ mod parser;
 mod sql;
 mod token;
 
-pub(crate) use sql::{Counting, Query, is_private, translate};
+pub(crate) use sql::{Counting, PRIVATE, Query, is_private, translate};
 
 /// The longest query to read.
 const MAX_BYTES: usize = 20_000;
