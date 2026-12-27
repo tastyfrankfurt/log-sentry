@@ -36,6 +36,12 @@ fn client(url: &str, user: &str, password: &str) -> OpenObserveClient {
     OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap()
 }
 
+/// The mock server does not check the sign-in, so any text will do.
+fn mock_client(server: &MockServer) -> OpenObserveClient {
+    let uri = server.uri();
+    client(&uri, &uri, &uri)
+}
+
 /// Answers each query by what it asks for.
 async fn mock(alerts: Value, addresses: Value, dns: Value) -> MockServer {
     let server = MockServer::start().await;
@@ -81,10 +87,7 @@ async fn an_alert_comes_with_dns_from_ten_minutes_either_side() {
         end: 115 * MINUTE,
     };
 
-    let cases = IpsAlert
-        .detect(&client(&server.uri(), "u", "p"), range)
-        .await
-        .unwrap();
+    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
 
     let expected = Case {
         detector: "ips_alert",
@@ -114,10 +117,7 @@ async fn a_device_name_cannot_choose_the_device_or_reach_the_sql() {
     )
     .await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = IpsAlert
-        .detect(&client(&server.uri(), "u", "p"), range)
-        .await
-        .unwrap();
+    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
     assert_eq!(cases[0].key, "1234 unknown");
     assert_eq!(cases[0].lines, [message]);
     assert_eq!(queries(&server).await.len(), 1);
@@ -133,10 +133,7 @@ async fn text_in_a_log_row_cannot_pass_for_another_row() {
     )
     .await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = IpsAlert
-        .detect(&client(&server.uri(), "u", "p"), range)
-        .await
-        .unwrap();
+    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
     assert_eq!(
         cases[0].lines,
         [
