@@ -73,7 +73,10 @@ impl World {
                 self.client.map(|client| json!({ "client": client }))
             ))
         } else if self.in_logs {
-            json!([alert(2, "c.test")])
+            // The one for b.test is from before the test.
+            let mut old = alert(1, "b.test");
+            old["last_seen"] = 0.into();
+            json!([old, alert(2, "c.test")])
         } else {
             json!([])
         };

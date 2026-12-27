@@ -314,9 +314,12 @@ impl Replay {
     ) -> Result<Outcome, ReplayError> {
         let found: Vec<Match> = self.search(&test.rule.sql, started_at).await?;
         let device = device.to_string();
-        let matches = found
-            .iter()
-            .any(|row| row.device.as_ref() == Some(&device) && is_ours(row, test));
+        // The search starts a little early, so it can find older logs too.
+        let matches = found.iter().any(|row| {
+            row.last_seen >= started_at
+                && row.device.as_ref() == Some(&device)
+                && is_ours(row, test)
+        });
         let runner = if test.rule.runs_here() {
             "the \"rules update --watch\" service"
         } else {
