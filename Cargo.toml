@@ -25,6 +25,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 rsigma-convert = "0.31.0"
 rsigma-eval = "0.31.0"
 rsigma-parser = "0.31.0"
+yaml_serde = "0.10.7"
 rumqttc = { version = "0.25.1", default-features = false }
 secrecy = "0.10.3"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

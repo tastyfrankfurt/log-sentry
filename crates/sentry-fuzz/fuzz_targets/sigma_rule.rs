@@ -7,6 +7,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use sentry_fuzz::without_literals;
 use sentry_rules::{Archive, RuleFile, convert};
 use serde_json::{Map, Value, json};
 
@@ -44,12 +45,12 @@ struct Count {
 struct Item {
     field: u8,
     modifier: Modifier,
-    values: Vec<Text>,
+    values: Vec<Literal>,
 }
 
 #[derive(Debug, Arbitrary)]
-enum Text {
-    Literal(String),
+enum Literal {
+    Text(String),
     Number(i64),
     Null,
 }
@@ -95,9 +96,9 @@ impl Input {
                     .values
                     .iter()
                     .map(|value| match value {
-                        Text::Literal(text) => json!(text),
-                        Text::Number(number) => json!(number),
-                        Text::Null => Value::Null,
+                        Literal::Text(text) => json!(text),
+                        Literal::Number(number) => json!(number),
+                        Literal::Null => Value::Null,
                     })
                     .collect();
                 (format!("{field}{modifier}"), values.into())
@@ -132,34 +133,6 @@ impl Input {
             json!(selection),
         )
     }
-}
-
-/// The SQL without its string literals, or `None` if one does not end.
-fn without_literals(sql: &str) -> Option<String> {
-    let mut rest = String::new();
-    let mut characters = sql.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character != '\'' {
-            rest.push(character);
-            continue;
-        }
-        // Only a literal that starts with E has escapes with a backslash.
-        let escapes = rest.ends_with('E');
-        loop {
-            match characters.next()? {
-                '\\' if escapes => {
-                    characters.next()?;
-                }
-                '\'' if characters.peek() == Some(&'\'') => {
-                    characters.next();
-                }
-                '\'' => break,
-                _ => {}
-            }
-        }
-        rest.push(' ');
-    }
-    Some(rest)
 }
 
 fuzz_target!(|input: Input| {

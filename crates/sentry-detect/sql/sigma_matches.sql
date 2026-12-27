@@ -12,8 +12,8 @@ SELECT
     max(rule_url) AS url,
     max(source_stream) AS source_stream,
     sum(matches) AS matches,
-    max(_timestamp) AS last_seen,
-    max(CASE rule_level WHEN 'critical' THEN 3 WHEN 'high' THEN 2 ELSE 1 END) AS seriousness
+    max(last_seen) AS last_seen,
+    max(CASE rule_level WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'medium' THEN 1 ELSE 0 END) AS seriousness
 FROM "sigma_alerts"
 GROUP BY rule_id, device, target
 -- OpenObserve ignores an expression here, so it has to be a column.

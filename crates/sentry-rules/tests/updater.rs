@@ -10,7 +10,7 @@ use std::{
 use flate2::{Compression, write::GzEncoder};
 use sentry_core::http::RetryPolicy;
 use sentry_detect::{Credentials, OpenObserveConfig};
-use sentry_rules::{Archive, UpdateError, Updater, UpdaterOptions, convert};
+use sentry_rules::{Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
@@ -63,6 +63,8 @@ fn archive(files: &[(String, String)]) -> Vec<u8> {
 struct World {
     archive: Vec<u8>,
     pipelines: Vec<Value>,
+    /// Microsoft's files, by the end of their path.
+    sentinel: Vec<(String, String)>,
     changes: Vec<String>,
     written: Vec<Value>,
     ranges: Vec<(i64, i64)>,
@@ -81,6 +83,17 @@ impl World {
             return ResponseTemplate::new(200).set_body_bytes(self.archive.clone());
         }
         let body: Value = request.body_json().unwrap_or_default();
+        if path == "/commits" || path.starts_with("/files/") {
+            assert!(!request.headers.contains_key("authorization"));
+            let text = self
+                .sentinel
+                .iter()
+                .find(|(known, _)| path.ends_with(known.as_str()))
+                .map(|(_, text)| text.clone());
+            return text.map_or(ResponseTemplate::new(404), |text| {
+                ResponseTemplate::new(200).set_body_string(text)
+            });
+        }
         if path == "/api/default/sigma_alerts/_json" {
             self.written.extend(body.as_array().unwrap().clone());
             return ResponseTemplate::new(200)
@@ -151,6 +164,10 @@ struct Setup {
 }
 
 async fn setup(files: &[(String, String)]) -> Setup {
+    setup_with(files, false).await
+}
+
+async fn setup_with(files: &[(String, String)], sentinel: bool) -> Setup {
     let world = Arc::new(Mutex::new(World {
         archive: archive(files),
         ..World::default()
@@ -164,13 +181,13 @@ async fn setup(files: &[(String, String)]) -> Setup {
     let state = tempfile::tempdir().unwrap();
     Setup {
         world,
-        updater: updater(&server.uri(), state.path()),
+        updater: updater(&server.uri(), state.path(), sentinel),
         _server: server,
         _state: state,
     }
 }
 
-fn updater(uri: &str, state: &Path) -> Updater {
+fn updater(uri: &str, state: &Path, sentinel: bool) -> Updater {
     let config = OpenObserveConfig {
         url: uri.to_owned(),
         org: "default".into(),
@@ -180,6 +197,13 @@ fn updater(uri: &str, state: &Path) -> Updater {
             password: uri.into(),
         },
     };
+    let sources = Sources {
+        sigma: format!("{uri}/sigma"),
+        sentinel: sentinel.then(|| Sentinel {
+            commits: format!("{uri}/commits"),
+            files: format!("{uri}/files"),
+        }),
+    };
     let options = UpdaterOptions {
         retry: RetryPolicy {
             attempts: 1,
@@ -188,7 +212,7 @@ fn updater(uri: &str, state: &Path) -> Updater {
         },
         ..UpdaterOptions::default()
     };
-    Updater::new(format!("{uri}/sigma"), &config, options, state).unwrap()
+    Updater::new(sources, &config, options, state).unwrap()
 }
 
 fn name(number: u8) -> String {
@@ -517,7 +541,8 @@ async fn log_sentry_runs_the_rules_that_count_over_a_day() {
     let setup = setup(&[counting_rule(1, scan, "firewall")]).await;
     setup.updater.update(NOW, false).await.unwrap();
     let minute = 60_000_000;
-    let row = |time: i64| json!({ "_timestamp": time, "device": "192.168.1.20" });
+    let row =
+        |time: i64| json!({ "_timestamp": time, "last_seen": time, "device": "192.168.1.20" });
     setup.world.lock().unwrap().searches = vec![(
         "counted > 10",
         200,
@@ -530,8 +555,248 @@ async fn log_sentry_runs_the_rules_that_count_over_a_day() {
     assert_eq!(setup.updater.count(NOW + quarter).await.unwrap(), 0);
 
     let world = setup.world.lock().unwrap();
-    assert_eq!(world.written, [row(NOW - 10 * minute)]);
+    let mut expected = row(NOW - 10 * minute);
+    expected["_timestamp"] = (NOW - 2 * minute).into();
+    assert_eq!(world.written, [expected]);
     let last = world.ranges.last().unwrap();
     assert_eq!(last.1, NOW + quarter - 2 * minute);
     assert_eq!(last.1 - last.0, 1440 * minute);
+}
+
+const COUNT: &str = r#"
+  let threshold = 50; // A comment
+  _Im_NetworkSession(eventresult='Failure')
+  | where ipv4_is_private(SrcIpAddr) == False and SrcIpAddr !in ("127.0.0.1", "::1")
+  | summarize Ports=dcount(DstPortNumber), make_set(DstPortNumber, 100) by SrcIpAddr, bin(TimeGenerated, 5m)
+  | where Ports > threshold"#;
+
+/// A made-up rule in the form that Microsoft uses.
+fn sentinel_rule(number: u8, period: &str, query: &str) -> (String, String) {
+    let text = format!(
+        "id: {}\nname: Rule {number} (ASIM Network Session schema)\nseverity: Medium\n\
+         description: \"'It is a rule'\"\nqueryFrequency: 1h\nqueryPeriod: {period}\n\
+         triggerOperator: gt\ntriggerThreshold: 0\nkind: Scheduled\nquery: |{query}\n",
+        id(number)
+    );
+    (format!("/Rule%20{number}.yaml"), text)
+}
+
+fn sentinel_files(rules: Vec<(String, String)>) -> Vec<(String, String)> {
+    let names: Vec<String> = rules
+        .iter()
+        .map(|(path, _)| format!("Analytic Rules{}", path.replace("%20", " ")))
+        .collect();
+    let mut files = rules;
+    files.push(("/commits".into(), json!([{ "sha": COMMIT }]).to_string()));
+    files.push((
+        "/Data/Solution_NetworkSessionEssentials.json".into(),
+        json!({ "Analytic Rules": names }).to_string(),
+    ));
+    files
+}
+
+#[tokio::test]
+async fn microsofts_rules_are_downloaded_and_installed() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    let files = sentinel_files(vec![
+        sentinel_rule(10, "1h", COUNT),
+        sentinel_rule(11, "14d", COUNT),
+        sentinel_rule(12, "1h", "\n  _Im_NetworkSession | where SrcBytes > 5"),
+        sentinel_rule(13, "1h", "\n  let a = OtherTable;\n  a"),
+        sentinel_rule(14, "1h", "\n  _Im_NetworkSession | where Nothing == 1"),
+        sentinel_rule(
+            15,
+            "1h",
+            "\n  _Im_NetworkSession | summarize count() by DstIpAddr",
+        ),
+        sentinel_rule(
+            16,
+            "1h",
+            "\n  _Im_NetworkSession | where geo(SrcIpAddr) == 'x'",
+        ),
+    ]);
+    setup.world.lock().unwrap().sentinel = files;
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+
+    assert_eq!(report.sentinel_commit.as_deref(), Some(COMMIT));
+    let added: Vec<_> = report.added.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(added, ["Rule 1", "Rule 10"]);
+    let reasons: Vec<&str> = report.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "needs 14d of logs",
+            "searches for a value that UniFi does not log",
+            "builds a from other data",
+            "uses the column Nothing",
+            "does not say which device it is about",
+            "uses the function geo",
+        ]
+    );
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.installed(), [&name(1), &name(10)]);
+        world.sentinel.clear();
+    }
+
+    // Without the download, the installed rule stays.
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.unchanged, report.removed.len()), (2, 0));
+    assert_eq!(report.sentinel_commit.as_deref(), Some(COMMIT));
+}
+
+#[tokio::test]
+async fn microsofts_rules_run_as_often_as_their_counting_needs() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    let count = |arguments: &str, by: &str| {
+        format!(
+            "\n  _Im_NetworkSession({arguments}) | summarize N=count() by SrcIpAddr{by} | where N > 5"
+        )
+    };
+    let day_before = "starttime=ago(2d), endtime=ago(1d)";
+    setup.world.lock().unwrap().sentinel = sentinel_files(vec![
+        sentinel_rule(10, "2d", &count(day_before, ", bin(TimeGenerated, 1h)")),
+        sentinel_rule(11, "1d", &count("", "")),
+        sentinel_rule(12, "1d", &count("", ", bin(TimeGenerated, 6h)")),
+        sentinel_rule(13, "2d", &count("", "")),
+        sentinel_rule(
+            14,
+            "1h",
+            "\n  _Im_NetworkSession | where TimeGenerated > ago(5m)",
+        ),
+    ]);
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+
+    let reasons: Vec<&str> = report.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "needs 2d of logs at once",
+            "compares with the time of the run"
+        ]
+    );
+    {
+        let world = setup.world.lock().unwrap();
+        let minutes: Vec<_> = world
+            .pipelines
+            .iter()
+            .map(|pipeline| {
+                let trigger = &pipeline["source"]["trigger_condition"];
+                assert_eq!(trigger["period"], trigger["frequency"]);
+                (pipeline["name"].as_str().unwrap(), &trigger["period"])
+            })
+            .collect();
+        let expected = [(1, 15), (10, 60), (11, 1440), (12, 1440)];
+        for (number, period) in expected {
+            assert!(minutes.contains(&(&name(number), &json!(period))));
+        }
+    }
+    // None of them is left for this service to run.
+    let searches = setup.world.lock().unwrap().ranges.len();
+    setup.updater.count(NOW).await.unwrap();
+    assert_eq!(setup.world.lock().unwrap().ranges.len(), searches);
+}
+
+const BEACON: &str = "
+  _Im_NetworkSession
+  | sort by SrcIpAddr asc, TimeGenerated asc
+  | extend Next = next(TimeGenerated, 1)
+  | summarize N=count() by SrcIpAddr, DstIpAddr, DstPortNumber, Gap=datetime_diff('second', Next, TimeGenerated), bin(TimeGenerated, 1h)
+  | where N > 15";
+
+#[tokio::test]
+async fn a_rule_for_regular_connections_also_counts_per_day() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    setup.world.lock().unwrap().sentinel = sentinel_files(vec![sentinel_rule(10, "2d", BEACON)]);
+
+    setup.updater.update(NOW, false).await.unwrap();
+
+    let daily_id = format!("{}-daily", id(10));
+    {
+        let world = setup.world.lock().unwrap();
+        let find = |name: &str| {
+            let pipeline = world.pipelines.iter().find(|p| p["name"] == name);
+            let source = &pipeline.unwrap()["source"];
+            let sql = source["query_condition"]["sql"].as_str().unwrap();
+            (source["trigger_condition"]["period"].as_i64(), sql)
+        };
+        let (period, sql) = find(&name(10));
+        assert_eq!(period, Some(60));
+        assert!(sql.contains("% 3600000000") && !sql.contains("PARTITION BY"));
+        let (period, sql) = find(&format!("{}-daily", name(10)));
+        assert_eq!(period, Some(1440));
+        assert!(sql.contains("% 86400000000") && !sql.contains("% 3600000000"));
+        assert!(sql.contains(r#"PARTITION BY "SrcIpAddr", "DstIpAddr", "DstPortNumber""#));
+        assert!(sql.contains("Changed by log-sentry"));
+    }
+    // Each version can be turned off alone.
+    setup.updater.disable(&daily_id).await.unwrap();
+    let world = setup.world.lock().unwrap();
+    assert_eq!(world.installed(), [&name(1), &name(10)]);
+}
+
+#[tokio::test]
+async fn a_daily_check_only_changes_microsofts_rules() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    setup.world.lock().unwrap().sentinel = sentinel_files(vec![sentinel_rule(10, "1h", COUNT)]);
+    setup.updater.update(NOW, false).await.unwrap();
+
+    // Nothing is new, so only the commit is looked up.
+    setup
+        .world
+        .lock()
+        .unwrap()
+        .sentinel
+        .retain(|(path, _)| path == "/commits");
+    let later = NOW + 24 * 60 * 60_000_000;
+    assert!(
+        setup
+            .updater
+            .update_sentinel(later)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let state = setup.updater.state().unwrap();
+    assert_eq!(state.sentinel_checked_at, Some(later));
+    assert_eq!(state.updated_at, Some(NOW));
+
+    // A new commit replaces the rule. Sigma's archive is not downloaded.
+    let mut files = sentinel_files(vec![sentinel_rule(11, "1h", COUNT)]);
+    for (path, text) in &mut files {
+        if path == "/commits" {
+            *text = json!([{ "sha": "b".repeat(40) }]).to_string();
+        }
+    }
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.sentinel = files;
+        world.archive.clear();
+    }
+    let report = setup.updater.update_sentinel(later).await.unwrap().unwrap();
+    assert_eq!((report.added.len(), report.removed.len()), (1, 1));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(11)]
+    );
+
+    // A failed check changes nothing.
+    setup.world.lock().unwrap().sentinel.clear();
+    assert!(setup.updater.update_sentinel(later + 1).await.is_err());
+    let state = setup.updater.state().unwrap();
+    assert_eq!(state.sentinel_checked_at, Some(later));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(11)]
+    );
+
+    setup.updater.rollback().await.unwrap();
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(10)]
+    );
+    let paused = setup.updater.update_sentinel(later).await;
+    assert!(matches!(paused, Err(UpdateError::Paused)));
 }

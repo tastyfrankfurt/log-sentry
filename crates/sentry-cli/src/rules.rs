@@ -9,7 +9,8 @@ use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
 use sentry_detect::{Credentials, OpenObserveConfig};
 use sentry_rules::{
-    ALERT_STREAM, DEFAULT_SOURCE, INTERVAL_MINUTES, Report, Rule, Updater, UpdaterOptions,
+    ALERT_STREAM, DEFAULT_SOURCE, INTERVAL_MINUTES, Report, Rule, Sentinel, Sources, Updater,
+    UpdaterOptions,
 };
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
@@ -18,6 +19,7 @@ use crate::{run::now, secret};
 
 const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
 const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long to wait after a failed update.
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
@@ -39,6 +41,14 @@ pub struct RulesArgs {
     /// Where to download the Sigma rules, as a .tar.gz made by Git
     #[arg(long, env = "LOG_SENTRY_RULES_SOURCE", default_value = DEFAULT_SOURCE)]
     source: String,
+    /// Use Microsoft Sentinel's rules for network connections too
+    #[arg(
+        long,
+        env = "LOG_SENTRY_SENTINEL_RULES",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    sentinel: bool,
     #[command(subcommand)]
     command: RulesCommand,
 }
@@ -47,7 +57,7 @@ pub struct RulesArgs {
 enum RulesCommand {
     /// Download the rules, try them on past logs and install those that pass
     Update {
-        /// Keep running, and update once a week
+        /// Keep running, update once a week and check Microsoft's rules daily
         #[arg(long, conflicts_with = "dry_run")]
         watch: bool,
         /// Show what would change without changing anything
@@ -77,10 +87,14 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
             password,
         },
     };
-    let updater = Updater::new(args.source, &config, UpdaterOptions::default(), state_dir)?;
+    let sources = Sources {
+        sigma: args.source,
+        sentinel: args.sentinel.then(Sentinel::default),
+    };
+    let updater = Updater::new(sources, &config, UpdaterOptions::default(), state_dir)?;
 
     match args.command {
-        RulesCommand::Update { watch: true, .. } => watch(&updater).await?,
+        RulesCommand::Update { watch: true, .. } => watch(&updater, args.sentinel).await?,
         RulesCommand::Update { dry_run, .. } => {
             let report = updater.update(now()?, dry_run).await?;
             print(&describe(&report, dry_run))?;
@@ -89,10 +103,10 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         RulesCommand::Rollback => {
             let set = updater.rollback().await?;
             print(&format!(
-                "Restored {} rules from commit {}. Updates are paused until you run \
+                "Restored {} rules, {}. Updates are paused until you run \
                  \"sentry-cli rules resume\".",
                 set.rules.len(),
-                set.commit
+                versions(&set.commit, set.sentinel_commit.as_deref())
             ))?;
         }
         RulesCommand::Resume => {
@@ -120,9 +134,10 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-/// Updates once a week, also across restarts, and runs the rules that count
-/// over a long time. It never stops by itself.
-async fn watch(updater: &Updater) -> anyhow::Result<()> {
+/// Updates once a week and checks Microsoft's rules once a day, also across
+/// restarts, and runs the rules that count over a long time. It never stops by
+/// itself.
+async fn watch(updater: &Updater, sentinel: bool) -> anyhow::Result<()> {
     let mut timer = tokio::time::interval(INTERVAL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failed_at: Option<Instant> = None;
@@ -131,10 +146,19 @@ async fn watch(updater: &Updater) -> anyhow::Result<()> {
         // Read each time, because the other commands change it.
         let state = updater.state()?;
         let waiting = failed_at.is_some_and(|time| time.elapsed() < RETRY_AFTER);
-        if !state.paused && !waiting && is_due(state.updated_at, now()?) {
+        if !state.paused && !waiting {
+            let time = now()?;
+            let result = if is_due(state.updated_at, WEEK, time) {
+                updater.update(time, false).await.map(Some)
+            } else if sentinel && is_due(state.sentinel_checked_at, DAY, time) {
+                updater.update_sentinel(time).await
+            } else {
+                Ok(None)
+            };
             failed_at = None;
-            match updater.update(now()?, false).await {
-                Ok(report) => print(&describe(&report, false))?,
+            match result {
+                Ok(Some(report)) => print(&describe(&report, false))?,
+                Ok(None) => {}
                 Err(problem) => {
                     failed_at = Some(Instant::now());
                     error!(
@@ -154,19 +178,22 @@ async fn watch(updater: &Updater) -> anyhow::Result<()> {
     }
 }
 
-fn is_due(updated_at: Option<i64>, now: i64) -> bool {
-    updated_at.is_none_or(|last| {
+fn is_due(last: Option<i64>, every: Duration, now: i64) -> bool {
+    last.is_none_or(|last| {
         let passed = u128::try_from(now.saturating_sub(last)).unwrap_or(0);
-        passed >= WEEK.as_micros()
+        passed >= every.as_micros()
     })
 }
 
 fn list(updater: &Updater) -> anyhow::Result<String> {
     let state = updater.state()?;
     let mut lines = vec![format!(
-        "{} rules from commit {}{}",
+        "{} rules, {}{}",
         state.installed.rules.len(),
-        state.installed.commit,
+        versions(
+            &state.installed.commit,
+            state.installed.sentinel_commit.as_deref()
+        ),
         if state.paused {
             ", updates are paused"
         } else {
@@ -185,8 +212,8 @@ fn list(updater: &Updater) -> anyhow::Result<String> {
 
 fn describe(report: &Report, dry_run: bool) -> String {
     let mut lines = vec![format!(
-        "Sigma commit {}{}",
-        report.commit,
+        "{}{}",
+        versions(&report.commit, report.sentinel_commit.as_deref()),
         if dry_run {
             " (nothing was changed)"
         } else {
@@ -211,10 +238,18 @@ fn describe(report: &Report, dry_run: bool) -> String {
         lines.push(format!("  {}: {}", skipped.path, skipped.reason));
     }
     lines.push(format!(
-        "The rules run every {INTERVAL_MINUTES} minutes and their matches are stored in \
-         {ALERT_STREAM}. Rules that count over a longer time need \"rules update --watch\"."
+        "OpenObserve runs most rules every {INTERVAL_MINUTES} minutes. The others only run while \
+         \"rules update --watch\" does. Matches are stored in {ALERT_STREAM}."
     ));
     lines.join("\n")
+}
+
+fn versions(sigma: &str, sentinel: Option<&str>) -> String {
+    let mut text = format!("Sigma commit {sigma}");
+    if let Some(commit) = sentinel {
+        text.push_str(&format!(", Sentinel commit {commit}"));
+    }
+    text
 }
 
 fn line(rule: &Rule) -> String {
@@ -232,10 +267,10 @@ mod tests {
     #[test]
     fn an_update_is_due_after_a_week() {
         let week = i64::try_from(WEEK.as_micros()).unwrap();
-        assert!(is_due(None, 0));
-        assert!(!is_due(Some(5), week + 4));
-        assert!(is_due(Some(5), week + 5));
+        assert!(is_due(None, WEEK, 0));
+        assert!(!is_due(Some(5), WEEK, week + 4));
+        assert!(is_due(Some(5), WEEK, week + 5));
         // The clock was set back.
-        assert!(!is_due(Some(week), 0));
+        assert!(!is_due(Some(week), WEEK, 0));
     }
 }
