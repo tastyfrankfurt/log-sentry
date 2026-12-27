@@ -11,7 +11,7 @@ use sentry_rules::{Archive, RuleFile, convert};
 use serde_json::{Map, Value, json};
 
 const WORDS: &str = "select max min _timestamp as first_seen client device domain target qtype \
-    detail count matches rule_id rule_title rule_level rule_author rule_url source_stream from \
+    detail count matches rule_id rule_title rule_level rule_author rule_about rule_url source_stream from \
     where action and or not group by coalesce src_ip split_part message dst_ip cast dst_port \
     varchar log_type pihole unifi ilike like is null true false in e";
 

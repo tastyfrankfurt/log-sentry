@@ -430,12 +430,17 @@ fn text_in_a_rule_cannot_leave_its_quotes() {
     let (path, text) = rule(1, "high", r"a'b\\' OR 1=1 --");
     let text = text
         .replace("Rule 1", r"T' AS x, '\\")
-        .replace("An author", "A'; DELETE\\nFROM b");
+        .replace("An author", "A'; DELETE\\nFROM b")
+        .replace(
+            "\"status\"",
+            r#""description": "It's bad.", "falsepositives": ["Unknown", "Miners"], "status""#,
+        );
     let conversion = convert(&Archive::read(&archive(&[(path, text)])).unwrap()).unwrap();
     let sql = &conversion.rules[0].sql;
     for expected in [
         r"E'T'' AS x, ''\\' AS rule_title",
         "'A''; DELETE FROM b' AS rule_author",
+        "'It''s bad. Known false alarms: Miners' AS rule_about",
         "a''b",
     ] {
         assert!(sql.contains(expected), "{sql}");

@@ -27,7 +27,7 @@ const UNIFI_FIELDS: Fields = &[
     ("dst_port", "dst_port"),
 ];
 const REPOSITORY: &str = "https://github.com/SigmaHQ/sigma/blob/master";
-const MAX_TEXT: usize = 200;
+const MAX_TEXT: usize = 300;
 
 #[derive(Debug, Error)]
 pub enum ConvertError {
@@ -294,6 +294,7 @@ impl Converter {
             ("rule_title", clean(&rule.title)),
             ("rule_level", level.as_str().to_owned()),
             ("rule_author", clean(author)),
+            ("rule_about", about(rule)),
             ("rule_url", clean(&format!("{REPOSITORY}/{path}"))),
             ("source_stream", stream.to_owned()),
         ]
@@ -307,6 +308,22 @@ impl Converter {
              GROUP BY {device}, {target}, {detail}"
         )
     }
+}
+
+/// What the rule looks for and its known false alarms, for the model.
+fn about(rule: &SigmaRule) -> String {
+    let mut text = clean(rule.description.as_deref().unwrap_or_default());
+    let known: Vec<&str> = rule
+        .falsepositives
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.eq_ignore_ascii_case("unknown") && !item.is_empty())
+        .collect();
+    if !known.is_empty() {
+        text.push_str(" Known false alarms: ");
+        text.push_str(&clean(&known.join("; ")));
+    }
+    text
 }
 
 /// Removes control characters and limits the length.
