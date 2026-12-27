@@ -36,7 +36,7 @@ struct Item {
 
 #[derive(Debug, Arbitrary)]
 enum Text {
-    Text(String),
+    Literal(String),
     Number(i64),
     Null,
 }
@@ -82,7 +82,7 @@ impl Input {
                     .values
                     .iter()
                     .map(|value| match value {
-                        Text::Text(text) => json!(text),
+                        Text::Literal(text) => json!(text),
                         Text::Number(number) => json!(number),
                         Text::Null => Value::Null,
                     })
