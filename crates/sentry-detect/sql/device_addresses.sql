@@ -3,5 +3,5 @@
 SELECT client_ip, message
 FROM "unifi"
 WHERE lower(client_mac) = {{mac}}
-   OR lower(message) LIKE concat('%unifisrcclientmac=', {{mac}}, '%')
+   OR substr(split_part(lower(message), 'unifisrcclientmac=', 2), 1, 17) = {{mac}}
 ORDER BY _timestamp DESC

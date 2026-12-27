@@ -68,6 +68,21 @@ pub(crate) fn render(template: &str, params: &[(&str, Param<'_>)]) -> String {
 mod tests {
     use super::*;
 
+    /// UniFi reports `SELECT` with `CONCAT` in a request as a possible SQL
+    /// injection, so log-sentry would raise the alerts that it then reads.
+    #[test]
+    fn queries_do_not_look_like_an_sql_injection() {
+        for sql in [
+            include_str!("../sql/bypass_devices.sql"),
+            include_str!("../sql/bypass_lines.sql"),
+            include_str!("../sql/device_addresses.sql"),
+            include_str!("../sql/device_dns.sql"),
+            include_str!("../sql/ips_alerts.sql"),
+        ] {
+            assert!(!sql.to_lowercase().contains("concat"), "{sql}");
+        }
+    }
+
     #[test]
     fn fills_in_parameters() {
         let addresses = ["10.0.0.1".parse().unwrap(), "fd00::1".parse().unwrap()];
