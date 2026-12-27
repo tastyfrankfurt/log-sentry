@@ -6,9 +6,24 @@
 /// put `key=value` in its own name. If a key appears twice there is no way to
 /// tell which one is real, and the result is `None`.
 pub fn field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    match values(message, key).as_slice() {
+        [value] if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether `key` appears more than once, so that its real value is not known.
+pub fn is_ambiguous(message: &str, key: &str) -> bool {
+    values(message, key).len() > 1
+}
+
+/// Every value that `key` could have.
+fn values<'a>(message: &'a str, key: &str) -> Vec<&'a str> {
     // The extension follows seven fields that are separated by "|". UniFi's
     // syslog prefix has already taken "CEF:", but not the version number.
-    let extension = message.splitn(8, '|').nth(7)?;
+    let Some(extension) = message.splitn(8, '|').nth(7) else {
+        return Vec::new();
+    };
     let mut keys = Vec::new();
     let mut previous = 0;
     for (equals, _) in extension.match_indices('=') {
@@ -27,19 +42,16 @@ pub fn field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
             keys.push((start, equals, name));
         }
     }
-    let mut found = None;
-    for (index, (_, equals, name)) in keys.iter().enumerate() {
-        if *name == key {
-            if found.is_some() {
-                return None;
-            }
+    keys.iter()
+        .enumerate()
+        .filter(|(_, (_, _, name))| *name == key)
+        .filter_map(|(index, (_, equals, _))| {
             let end = keys
                 .get(index + 1)
                 .map_or(extension.len(), |(start, _, _)| *start);
-            found = extension.get(equals + 1..end).map(str::trim);
-        }
-    }
-    found.filter(|value| !value.is_empty())
+            extension.get(equals + 1..end).map(str::trim)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -61,6 +73,8 @@ mod tests {
     fn ignores_a_key_that_appears_twice() {
         let message = format!("{HEADER}name=evil src=10.0.0.9 src=10.0.0.5 dst=1.1.1.1");
         assert_eq!(field(&message, "src"), None);
+        assert!(is_ambiguous(&message, "src"));
+        assert!(!is_ambiguous(&message, "dst"));
         assert_eq!(field(&message, "dst"), Some("1.1.1.1"));
     }
 
