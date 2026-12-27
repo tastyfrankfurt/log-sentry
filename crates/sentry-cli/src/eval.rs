@@ -10,6 +10,8 @@ use sentry_core::Verdict;
 use sentry_triage::{AnswerMode, ModelClient, Triage, triage};
 use serde::Deserialize;
 
+use crate::context::ContextArgs;
+
 const CASES: &str = include_str!("../eval/cases.json");
 
 #[derive(Args)]
@@ -17,6 +19,8 @@ pub struct EvalArgs {
     /// Only run cases whose name contains this text
     #[arg(long, default_value = "")]
     filter: String,
+    #[command(flatten)]
+    context: ContextArgs,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +79,7 @@ pub async fn run(
     client: &ModelClient,
     mode: AnswerMode,
 ) -> anyhow::Result<ExitCode> {
+    let context = args.context.read()?;
     let mut cases: Vec<EvalCase> = serde_json::from_str(CASES)?;
     cases.retain(|case| case.name.contains(&args.filter));
     ensure!(!cases.is_empty(), "no case matches the filter");
@@ -83,7 +88,7 @@ pub async fn run(
     let mut total = Duration::ZERO;
     for (index, case) in cases.iter().enumerate() {
         let started = Instant::now();
-        let result = triage(client, mode, &case.detector, &case.lines).await;
+        let result = triage(client, mode, &context, &case.detector, &case.lines).await;
         let took = started.elapsed();
         total += took;
         let score = Score::new(case.threat, &result);

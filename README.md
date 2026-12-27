@@ -63,6 +63,14 @@ The verdict is an opinion from a small model. Use `status`, `verdict` and `evide
 
 By default the server forces answers into a JSON schema, which is faster but stops the model from reasoning first. Set `LOG_SENTRY_REASONING=true` to let it reason and use the JSON at the end.
 
+### Tune the verdicts
+
+[CONTEXT.md](CONTEXT.md) holds the rules that the model gets with every case. Edit it to explain what is normal on your network. `run` reads it again before it triages new cases, so there is no need to rebuild or restart. It can have up to 4000 characters.
+
+The rules about untrusted log text and the format of the answer are in the code, so an edit cannot remove them. Run `sentry-cli eval` after a change to see its effect.
+
+This file is public if your repository is. To add private details, such as device names, copy it to `CONTEXT.local.md`, which Git ignores, and set `LOG_SENTRY_CONTEXT=./CONTEXT.local.md`.
+
 ## Alerts
 
 `run` can also send alerts to any of these outputs. Each one is off until you set it.
@@ -151,6 +159,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
 | `LOG_SENTRY_REASONING` | `false` |
+| `LOG_SENTRY_CONTEXT` | `CONTEXT.md` |
 | `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |
 | `LOG_SENTRY_ALERT_STREAM`, `LOG_SENTRY_ALERT_FILE`, `MQTT_URL` | none, so no alerts are sent |
 | `MQTT_USER` | none |

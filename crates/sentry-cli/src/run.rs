@@ -20,6 +20,7 @@ use tracing::{error, info};
 
 use crate::{
     alerts::{AlertArgs, Alerts},
+    context::ContextArgs,
     secret,
 };
 
@@ -86,6 +87,8 @@ pub struct RunArgs {
     #[arg(long)]
     dry_run: bool,
     #[command(flatten)]
+    context: ContextArgs,
+    #[command(flatten)]
     alerts: AlertArgs,
 }
 
@@ -104,6 +107,8 @@ pub async fn run(
     mode: AnswerMode,
     state_dir: &Path,
 ) -> anyhow::Result<ExitCode> {
+    // Finds a problem with the file now and not at the first case.
+    args.context.read()?;
     let logs = args.logs.client()?;
     let alerts = Alerts::new(args.alerts, &logs, state_dir)?;
     if !args.dry_run {
@@ -120,6 +125,7 @@ pub async fn run(
         alerts,
         model,
         mode,
+        context: args.context,
         dry_run: args.dry_run,
     };
 
@@ -169,6 +175,7 @@ struct Runner<'a> {
     alerts: Alerts,
     model: &'a ModelClient,
     mode: AnswerMode,
+    context: ContextArgs,
     dry_run: bool,
 }
 
@@ -190,9 +197,12 @@ impl Runner<'_> {
         let mut alerts = Vec::new();
         if !scan.cases.is_empty() {
             info!(cases = scan.cases.len(), "asking the model about new cases");
+            // Read for each scan, so an edit works without a restart.
+            let context = self.context.read()?;
             let loaded = preload(self.model, &self.digests, MODEL_WAIT, false).await?;
             for case in &scan.cases {
-                let result = triage(self.model, self.mode, case.detector, &case.lines).await;
+                let result =
+                    triage(self.model, self.mode, &context, case.detector, &case.lines).await;
                 let row = result_row(case, &result, &loaded.model.name, &loaded.model.digest)?;
                 // JSON escapes control characters, so log text cannot affect a terminal.
                 writeln!(std::io::stdout().lock(), "{row}")?;

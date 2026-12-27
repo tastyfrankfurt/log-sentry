@@ -66,6 +66,8 @@ services:
     volumes:
       - state:/state
       - alerts:/alerts
+      # Rules for the model. The file is read again for each scan.
+      - ${LOG_SENTRY_CONTEXT:-./CONTEXT.md}:/CONTEXT.md:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

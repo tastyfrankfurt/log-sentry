@@ -9,6 +9,7 @@ use std::{
 };
 
 mod alerts;
+mod context;
 mod eval;
 mod run;
 mod secret;

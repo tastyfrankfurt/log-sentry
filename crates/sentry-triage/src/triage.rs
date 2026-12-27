@@ -52,17 +52,22 @@ pub enum Triage {
 }
 
 /// Asks the model about one case, and once more if the answer is unusable.
+///
+/// The `context` is trusted text from the owner of the network, such as rules for
+/// common false alarms. It must not contain log text.
 pub async fn triage(
     client: &ModelClient,
     mode: AnswerMode,
+    context: &str,
     detector: &str,
     log_lines: &[String],
 ) -> Triage {
+    let system = prompt::system(context);
     let case = prompt::build_prompt(detector, log_lines);
     let mut text = case.text.clone();
     let mut attempts = 1;
     loop {
-        match attempt(client, mode, &text, &case.lines).await {
+        match attempt(client, mode, &system, &text, &case.lines).await {
             Ok(assessment) => {
                 return Triage::Assessed {
                     assessment,
@@ -86,13 +91,14 @@ pub async fn triage(
 async fn attempt(
     client: &ModelClient,
     mode: AnswerMode,
+    system: &str,
     text: &str,
     lines: &[String],
 ) -> Result<Assessment, Failure> {
     let schema = (mode == AnswerMode::Schema).then(prompt::schema);
     let max_tokens = mode.max_tokens();
     let answer = client
-        .generate(prompt::system(), text, schema.as_ref(), max_tokens)
+        .generate(system, text, schema.as_ref(), max_tokens)
         .await?;
     // The server cuts a prompt that is too long without an error, which could
     // remove the instructions.

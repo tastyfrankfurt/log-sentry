@@ -4,3 +4,6 @@
 .env
 /crates/sentry-fuzz/artifacts
 /crates/sentry-fuzz/corpus
+
+# A private copy of CONTEXT.md, with details of the network.
+CONTEXT.local.md
