@@ -2,7 +2,7 @@
 
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
-**Status:** phase 2 of 3. log-sentry keeps the model loaded and finds suspicious activity in OpenObserve. Triage by the model and `eval` come in phase 3.
+**Status:** all three phases are built: log-sentry keeps the model loaded, finds suspicious activity in OpenObserve, and has the model triage it.
 
 ## Model server
 
@@ -32,7 +32,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 
 ## Detection
 
-`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes and prints each case as a line of JSON.
+`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes. The model triages each case, and the result is stored in the `llm_triage` stream.
 
 | Check | What it finds |
 |---|---|
@@ -49,7 +49,19 @@ OPENOBSERVE_USER=reader@example.com
 LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 ```
 
-`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. Use an OpenObserve account with read-only access if your version offers one. Git ignores `.env` and `secrets`.
+`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. If your version of OpenObserve has roles, use an account that can only read `unifi` and `pihole` and write `llm_triage`. Git ignores `.env` and `secrets`.
+
+## Triage
+
+The model gets one case at a time and answers with a verdict (`benign`, `suspicious`, `malicious` or `insufficient_evidence`), a severity, a confidence, evidence, an explanation and next checks.
+
+- **Log text is untrusted.** It is marked as data, and `<` and `>` are replaced, so it cannot use the model's control tags. The model has no tools and cannot trigger anything.
+- **Evidence is checked.** Each piece has to be an exact copy of part of one log line, as the model saw it.
+- **Bad answers are never guessed at.** An answer that is not valid is asked for once more. After that, the row gets the status `manual_review` and no verdict.
+
+The verdict is an opinion from a small model. Use `status`, `verdict` and `evidence` to decide what to look at first, not to dismiss alerts unseen.
+
+By default the server forces answers into a JSON schema, which is faster but stops the model from reasoning first. Set `LOG_SENTRY_REASONING=true` to let it reason and use the JSON at the end.
 
 ## Commands
 
@@ -59,8 +71,10 @@ LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 | `sentry-cli preload --watch` | Does the same, then checks every 30 seconds and loads the model again if it is gone, for example after a server restart. The container runs this. |
 | `sentry-cli preload --accept-digest` | Trusts the model's current digest after it has changed. |
 | `sentry-cli health` | Reports the memory used, the share in VRAM, the context size and the digest. Exits with 0 only if the model is loaded. |
-| `sentry-cli run` | Scans OpenObserve on a schedule. |
+| `sentry-cli run` | Scans OpenObserve on a schedule and triages what it finds. |
 | `sentry-cli run --once` | Scans once. Exits with 0 only if every check worked. |
+| `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
+| `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
 
@@ -75,6 +89,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` |
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
+| `LOG_SENTRY_REASONING` | `false` |
 | `RUST_LOG` | `info` |
 
 The context size is fixed at 8192 tokens, because changing it makes the server reload the model.

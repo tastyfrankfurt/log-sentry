@@ -271,3 +271,24 @@ async fn one_failing_detector_does_not_stop_the_others() {
     scanner.scan(NOW + MINUTE).await.unwrap();
     assert_eq!(searched(&server).await, [(62, 2), (62, 2), (61, 1), (2, 1)]);
 }
+
+#[tokio::test]
+async fn writes_rows_and_notices_rejected_ones() {
+    for (failed, accepted) in [(0, true), (1, false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/home/results/_json"))
+            .and(basic_auth("reader", "example-password"))
+            .and(body_json(json!([{ "a": 1 }])))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code": 200, "status": [{ "name": "results", "successful": 1, "failed": failed }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = client(&server.uri())
+            .write("results", &[json!({ "a": 1 })])
+            .await;
+        assert_eq!(result.is_ok(), accepted);
+    }
+}

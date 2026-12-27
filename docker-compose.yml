@@ -37,7 +37,7 @@ services:
       timeout: 30s
       start_period: 30m
 
-  # Scans OpenObserve and prints each case. Settings are in the README.
+  # Scans OpenObserve and triages what it finds. Settings are in the README.
   detect:
     profiles: ["detect"]
     build: .
@@ -45,6 +45,8 @@ services:
     restart: unless-stopped
     command: ["run"]
     environment:
+      LOG_SENTRY_SERVER_URL: ${LOG_SENTRY_SERVER_URL:-http://ollama:11434}
+      LOG_SENTRY_REASONING: ${LOG_SENTRY_REASONING:-false}
       LOG_SENTRY_STATE_DIR: /state
       OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
@@ -52,6 +54,8 @@ services:
       OPENOBSERVE_PASSWORD_FILE: /run/secrets/openobserve_password
       LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
     secrets: [openobserve_password]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - state:/state
     read_only: true
