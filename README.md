@@ -70,7 +70,7 @@ docker compose --profile rules run --rm --build rules rules update --dry-run
 docker compose --profile rules up -d rules
 ```
 
-Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com` and `raw.githubusercontent.com`. It sends no log data there.
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com` and `www.spamhaus.org`. It sends no log data there.
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
@@ -108,6 +108,16 @@ log-sentry also downloads Microsoft's rules for network connections, [Network Se
 - **They only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
 - **If the download fails**, the installed ones stay.
 - **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
+
+### Spamhaus DROP list
+
+The `rules` service downloads the [DROP list](https://www.spamhaus.org/drop/) by The Spamhaus Project once a day and compares it with the firewall logs once an hour. It lists networks that criminals control. The comparison happens on your computer, so no address from your logs is sent anywhere.
+
+- **High:** a connection with such a network that was allowed, in either direction.
+- **Medium:** a device on your network tried to reach one and was blocked.
+- **Left out:** blocked attempts from the internet, because those happen all the time.
+
+If the download fails, it keeps the last list and tries again an hour later. `rules list` shows the date of the list. To turn it off, set `LOG_SENTRY_SPAMHAUS_DROP=false`.
 
 ### Review of the matches
 

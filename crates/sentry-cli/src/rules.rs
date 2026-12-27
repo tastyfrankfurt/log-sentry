@@ -9,8 +9,8 @@ use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
 use sentry_detect::{Credentials, OpenObserveConfig};
 use sentry_rules::{
-    ALERT_STREAM, DEFAULT_SOURCE, INTERVAL_MINUTES, Report, Rule, Sentinel, Sources, Updater,
-    UpdaterOptions,
+    ALERT_STREAM, DEFAULT_LISTS, DEFAULT_SOURCE, DropCheck, INTERVAL_MINUTES, Report, Rule,
+    Sentinel, Sources, Updater, UpdaterOptions,
 };
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
@@ -49,6 +49,14 @@ pub struct RulesArgs {
         action = clap::ArgAction::Set
     )]
     sentinel: bool,
+    /// Look for connections with networks on Spamhaus's DROP list
+    #[arg(
+        long,
+        env = "LOG_SENTRY_SPAMHAUS_DROP",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    spamhaus: bool,
     #[command(subcommand)]
     command: RulesCommand,
 }
@@ -93,13 +101,22 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
     };
     let updater = Updater::new(sources, &config, UpdaterOptions::default(), state_dir)?;
 
+    let drop_check = if args.spamhaus {
+        let lists = DEFAULT_LISTS.to_owned();
+        Some(DropCheck::new(lists, &config, state_dir)?)
+    } else {
+        None
+    };
+
     match args.command {
-        RulesCommand::Update { watch: true, .. } => watch(&updater, args.sentinel).await?,
+        RulesCommand::Update { watch: true, .. } => {
+            watch(&updater, args.sentinel, drop_check.as_ref()).await?;
+        }
         RulesCommand::Update { dry_run, .. } => {
             let report = updater.update(now()?, dry_run).await?;
             print(&describe(&report, dry_run))?;
         }
-        RulesCommand::List => print(&list(&updater)?)?,
+        RulesCommand::List => print(&list(&updater, drop_check.as_ref())?)?,
         RulesCommand::Rollback => {
             let set = updater.rollback().await?;
             print(&format!(
@@ -137,7 +154,11 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
 /// Updates once a week and checks Microsoft's rules once a day, also across
 /// restarts, and runs the rules that count over a long time. It never stops by
 /// itself.
-async fn watch(updater: &Updater, sentinel: bool) -> anyhow::Result<()> {
+async fn watch(
+    updater: &Updater,
+    sentinel: bool,
+    drop_check: Option<&DropCheck>,
+) -> anyhow::Result<()> {
     let mut timer = tokio::time::interval(INTERVAL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failed_at: Option<Instant> = None;
@@ -175,6 +196,16 @@ async fn watch(updater: &Updater, sentinel: bool) -> anyhow::Result<()> {
                 "could not run the rules that count over a long time, will try again"
             ),
         }
+        if let Some(check) = drop_check {
+            match check.run(now()?).await {
+                Ok(0) => {}
+                Ok(matches) => info!(matches, "found networks on the Spamhaus DROP list"),
+                Err(problem) => error!(
+                    error = format!("{:#}", anyhow::Error::from(problem)),
+                    "could not compare the logs with the Spamhaus DROP list, will try again"
+                ),
+            }
+        }
     }
 }
 
@@ -185,7 +216,7 @@ fn is_due(last: Option<i64>, every: Duration, now: i64) -> bool {
     })
 }
 
-fn list(updater: &Updater) -> anyhow::Result<String> {
+fn list(updater: &Updater, drop_check: Option<&DropCheck>) -> anyhow::Result<String> {
     let state = updater.state()?;
     let mut lines = vec![format!(
         "{} rules, {}{}",
@@ -207,6 +238,19 @@ fn list(updater: &Updater) -> anyhow::Result<String> {
             .iter()
             .map(|id| format!("  {id}  turned off")),
     );
+    if let Some(check) = drop_check {
+        let list = check.state()?.list;
+        lines.push(if list.is_empty() {
+            "Spamhaus DROP list: not downloaded yet".into()
+        } else {
+            format!(
+                "Spamhaus DROP list: {} networks, Unix time {}, {}",
+                list.len(),
+                list.timestamp,
+                list.copyright
+            )
+        });
+    }
     Ok(lines.join("\n"))
 }
 
