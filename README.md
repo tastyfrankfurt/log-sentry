@@ -1,5 +1,11 @@
 # log-sentry
 
+[![CI](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/ci.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/codeql.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/codeql.yml)
+[![Fuzz](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/fuzz.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/fuzz.yml)
+[![Release](https://img.shields.io/github/v/release/tastyfrankfurt/log-sentry?sort=semver)](https://github.com/tastyfrankfurt/log-sentry/releases)
+[![License: MIT](https://img.shields.io/github/license/tastyfrankfurt/log-sentry)](LICENSE)
+
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
 **Status:** phase 2 of 3. log-sentry keeps the model loaded and finds suspicious activity in OpenObserve. Triage by the model and `eval` come in phase 3.
