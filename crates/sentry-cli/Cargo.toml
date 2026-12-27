@@ -15,6 +15,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 secrecy.workspace = true
+sentry-alert.workspace = true
 sentry-core.workspace = true
 sentry-detect.workspace = true
 sentry-triage.workspace = true

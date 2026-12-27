@@ -1,23 +1,27 @@
 use std::{
-    env, fs,
     io::Write,
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use clap::Args;
-use secrecy::SecretString;
+use sentry_alert::Alert;
 use sentry_core::{Case, DigestStore};
 use sentry_detect::{
     Credentials, Detector, IpsAlert, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PiholeBypass, ScanOptions, Scanner,
+    PiholeBypass, Scan, ScanOptions, Scanner,
 };
 use sentry_triage::{AnswerMode, ModelClient, Triage, preload, triage};
 use serde_json::{Value, json};
 use tracing::{error, info};
+
+use crate::{
+    alerts::{AlertArgs, Alerts},
+    secret,
+};
 
 const PASSWORD: &str = "OPENOBSERVE_PASSWORD";
 const PASSWORD_FILE: &str = "OPENOBSERVE_PASSWORD_FILE";
@@ -29,7 +33,7 @@ const MODEL_WAIT: Duration = Duration::from_secs(120);
 /// The password is not an argument, because other users of the computer can
 /// see those. It comes from OPENOBSERVE_PASSWORD or OPENOBSERVE_PASSWORD_FILE.
 #[derive(Args)]
-pub struct RunArgs {
+pub struct LogArgs {
     /// Address of OpenObserve
     #[arg(long, env = "OPENOBSERVE_URL")]
     openobserve_url: String,
@@ -39,6 +43,31 @@ pub struct RunArgs {
     /// User to sign in to OpenObserve with
     #[arg(long, env = "OPENOBSERVE_USER")]
     openobserve_user: String,
+}
+
+impl LogArgs {
+    fn client(self) -> anyhow::Result<OpenObserveClient> {
+        let password = secret::read(PASSWORD, PASSWORD_FILE)?
+            .with_context(|| format!("set {PASSWORD} or {PASSWORD_FILE}"))?;
+        let config = OpenObserveConfig {
+            url: self.openobserve_url,
+            org: self.openobserve_org,
+            credentials: Credentials {
+                user: self.openobserve_user,
+                password,
+            },
+        };
+        Ok(OpenObserveClient::new(
+            &config,
+            OpenObserveOptions::default(),
+        )?)
+    }
+}
+
+#[derive(Args)]
+pub struct RunArgs {
+    #[command(flatten)]
+    logs: LogArgs,
     /// Resolvers that may send DNS to the internet, separated by commas
     #[arg(
         long,
@@ -56,6 +85,16 @@ pub struct RunArgs {
     /// Print the results without storing them or saving progress
     #[arg(long)]
     dry_run: bool,
+    #[command(flatten)]
+    alerts: AlertArgs,
+}
+
+#[derive(Args)]
+pub struct TestAlertArgs {
+    #[command(flatten)]
+    logs: LogArgs,
+    #[command(flatten)]
+    alerts: AlertArgs,
 }
 
 /// Scans on a schedule, asks the model about each case, and stores the results.
@@ -65,15 +104,11 @@ pub async fn run(
     mode: AnswerMode,
     state_dir: &Path,
 ) -> anyhow::Result<ExitCode> {
-    let config = OpenObserveConfig {
-        url: args.openobserve_url,
-        org: args.openobserve_org,
-        credentials: Credentials {
-            user: args.openobserve_user,
-            password: password()?,
-        },
-    };
-    let logs = OpenObserveClient::new(&config, OpenObserveOptions::default())?;
+    let logs = args.logs.client()?;
+    let alerts = Alerts::new(args.alerts, &logs, state_dir)?;
+    if !args.dry_run {
+        alerts.dispatcher.prepare().await;
+    }
     let detectors: Vec<Box<dyn Detector>> = vec![
         Box::new(IpsAlert),
         Box::new(PiholeBypass::new(args.allowed_resolvers)),
@@ -82,6 +117,7 @@ pub async fn run(
         scanner: Scanner::new(logs.clone(), detectors, ScanOptions::default(), state_dir),
         digests: DigestStore::new(state_dir),
         logs,
+        alerts,
         model,
         mode,
         dry_run: args.dry_run,
@@ -105,17 +141,40 @@ pub async fn run(
     }
 }
 
+/// Sends a made-up alert to every output that is on, and prints the results.
+pub async fn test_alerts(args: TestAlertArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+    let logs = args.logs.client()?;
+    let alerts = Alerts::new(args.alerts, &logs, state_dir)?;
+    if alerts.dispatcher.is_empty() {
+        println!("No alert output is on.");
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut code = ExitCode::SUCCESS;
+    for (output, result) in alerts.dispatcher.send_now(&Alert::test(now()?)).await {
+        match result {
+            Ok(()) => println!("{output}: sent"),
+            Err(error) => {
+                println!("{output}: failed: {:#}", anyhow::Error::from(error));
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    Ok(code)
+}
+
 struct Runner<'a> {
     scanner: Scanner,
     digests: DigestStore,
     logs: OpenObserveClient,
+    alerts: Alerts,
     model: &'a ModelClient,
     mode: AnswerMode,
     dry_run: bool,
 }
 
 impl Runner<'_> {
-    /// Runs one scan. Returns whether every detector worked.
+    /// Runs one scan. Returns whether every detector and alert output
+    /// worked.
     ///
     /// Progress is only saved at the end. If something fails before that, the
     /// same cases are found again, so a case can be stored twice but not lost.
@@ -128,6 +187,7 @@ impl Runner<'_> {
                 "detector failed, will search the same period again"
             );
         }
+        let mut alerts = Vec::new();
         if !scan.cases.is_empty() {
             info!(cases = scan.cases.len(), "asking the model about new cases");
             let loaded = preload(self.model, &self.digests, MODEL_WAIT, false).await?;
@@ -138,18 +198,41 @@ impl Runner<'_> {
                 writeln!(std::io::stdout().lock(), "{row}")?;
                 if !self.dry_run {
                     self.logs.write(RESULT_STREAM, &[row]).await?;
+                    alerts.extend(self.alerts.for_case(case, &result, now()?));
                 }
             }
         }
-        if !self.dry_run {
-            self.scanner.commit(&scan)?;
-        }
+        let delivered = if self.dry_run {
+            true
+        } else {
+            self.finish(&scan, &alerts).await?
+        };
         info!(
             cases = scan.cases.len(),
             failures = scan.failures.len(),
             "scan finished"
         );
-        Ok(scan.failures.is_empty())
+        Ok(scan.failures.is_empty() && delivered)
+    }
+
+    /// Saves the progress and sends the alerts. Returns whether they were sent.
+    ///
+    /// The alerts are saved first, so a stop in between cannot lose them. Once
+    /// the results are stored, a problem with alerts must not repeat the scan.
+    async fn finish(&self, scan: &Scan, alerts: &[Alert]) -> anyhow::Result<bool> {
+        let queued = self.alerts.dispatcher.queue(alerts);
+        self.scanner.commit(scan)?;
+        let sent = match queued {
+            Ok(()) => self.alerts.dispatcher.deliver().await,
+            Err(error) => Err(error),
+        };
+        Ok(sent.unwrap_or_else(|error| {
+            error!(
+                error = &error as &dyn std::error::Error,
+                "could not save or read the waiting alerts"
+            );
+            false
+        }))
     }
 }
 
@@ -198,18 +281,6 @@ fn now() -> anyhow::Result<i64> {
         .duration_since(UNIX_EPOCH)
         .context("the clock is set before 1970")?;
     Ok(i64::try_from(since_1970.as_micros())?)
-}
-
-fn password() -> anyhow::Result<SecretString> {
-    if let Some(path) = env::var_os(PASSWORD_FILE).map(PathBuf::from) {
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("cannot read the password file {}", path.display()))?;
-        return Ok(text.trim_end_matches(['\r', '\n']).into());
-    }
-    match env::var(PASSWORD) {
-        Ok(text) if !text.is_empty() => Ok(text.into()),
-        _ => bail!("set {PASSWORD} or {PASSWORD_FILE}"),
-    }
 }
 
 #[cfg(test)]

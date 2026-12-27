@@ -11,6 +11,7 @@ repository = "https://github.com/tastyfrankfurt/log-sentry"
 publish = false
 
 [workspace.dependencies]
+sentry-alert = { path = "crates/sentry-alert", version = "0.1.0" }
 sentry-core = { path = "crates/sentry-core", version = "0.1.0" }
 sentry-detect = { path = "crates/sentry-detect", version = "0.1.0" }
 sentry-triage = { path = "crates/sentry-triage", version = "0.1.0" }
@@ -19,6 +20,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.230", features = ["derive"] }
+rumqttc = { version = "0.25.1", default-features = false }
 secrecy = "0.10.3"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tempfile = "3.27.0"
