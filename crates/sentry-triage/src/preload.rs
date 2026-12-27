@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use sentry_core::{DigestCheck, DigestError, DigestStore, NUM_CTX};
+use sentry_core::{DigestCheck, DigestStore, NUM_CTX, StateError};
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -12,7 +12,7 @@ pub enum PreloadError {
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error(transparent)]
-    Digest(#[from] DigestError),
+    State(#[from] StateError),
     #[error("the model server was not ready after {waited:?}")]
     NotReady {
         waited: Duration,
@@ -149,7 +149,7 @@ async fn wait_until_ready(client: &ModelClient, limit: Duration) -> Result<(), P
             }
             Err(error) if !error.is_retryable() => return Err(error.into()),
             Err(source) => {
-                let pause = client.options().backoff(attempt);
+                let pause = client.options().retry.backoff(attempt);
                 if started.elapsed() + pause >= limit {
                     return Err(PreloadError::NotReady {
                         waited: started.elapsed(),
