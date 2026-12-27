@@ -8,7 +8,7 @@
 
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
-**Status:** phase 2 of 3. log-sentry keeps the model loaded and finds suspicious activity in OpenObserve. Triage by the model and `eval` come in phase 3.
+**Status:** all three phases are built: log-sentry keeps the model loaded, finds suspicious activity in OpenObserve, and has the model triage it.
 
 ## Model server
 
@@ -38,11 +38,12 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 
 ## Detection
 
-`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes and prints each case as a line of JSON.
+`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes. The model triages each case, and the result is stored in the `llm_triage` stream.
 
 | Check | What it finds |
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
+| `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. |
 | `pihole_bypass` | Devices that send DNS to the internet on port 53 or 853 without using an allowed resolver. It only sees traffic that a UniFi firewall rule logs. |
 
 The queries are in `crates/sentry-detect/sql`. The same activity is reported at most once every 24 hours.
@@ -55,7 +56,179 @@ OPENOBSERVE_USER=reader@example.com
 LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 ```
 
-`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. Use an OpenObserve account with read-only access if your version offers one. Git ignores `.env` and `secrets`.
+`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. If your version of OpenObserve has roles, use an account that can only read `unifi` and `pihole` and write `llm_triage`. Git ignores `.env` and `secrets`.
+
+## Sigma rules
+
+`sentry-cli rules` keeps [Sigma](https://github.com/SigmaHQ/sigma) rules running in OpenObserve. Once a week it downloads the current rules, turns those that fit the logs into SQL, tries them on the last 7 days of logs and installs the ones that pass. OpenObserve then runs most rules every 15 minutes and writes the matches to the `sigma_alerts` stream.
+
+The rules are scheduled pipelines, because an OpenObserve alert cannot write to a stream on a private address by default. They have names that start with `log_sentry_sigma_`, and log-sentry leaves all other pipelines alone.
+
+Put the password in `secrets/openobserve_rules_password`, add the settings to `.env`, and look at what would be installed before you start it:
+
+```sh
+OPENOBSERVE_URL=http://openobserve.example:5080
+OPENOBSERVE_RULES_USER=rules@example.com
+```
+
+```sh
+docker compose --profile rules run --rm --build rules rules update --dry-run
+docker compose --profile rules up -d rules
+```
+
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com` and `www.spamhaus.org`. It sends no log data there.
+
+- **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
+- **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
+- **Blocked connections:** UniFi stores these as text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
+- **Held back:** a rule that OpenObserve rejects, and a low or medium rule that matched more than 5 devices in the last 7 days.
+- **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.
+- **Turned off in OpenObserve:** a pipeline that you turn off there stays off.
+
+Run the other commands in the running container, for example `docker compose exec rules /sentry-cli rules list`:
+
+| Command | What it does |
+|---|---|
+| `rules update` | Updates now. Add `--dry-run` to only see the changes. |
+| `rules list` | Lists the installed rules and their IDs. |
+| `rules rollback` | Restores the rules from before the last change and pauses updates. |
+| `rules resume` | Lets updates continue. |
+| `rules disable <id>`, `rules enable <id>` | Turns a rule off for good, or lets the next update add it again. |
+
+The Sigma rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
+
+### Microsoft Sentinel's rules
+
+log-sentry also downloads Microsoft's rules for network connections, [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials), which are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules could be used:
+
+| Rule | What it finds |
+|---|---|
+| Potential beaconing activity | A device that contacts the same internet address at a fixed interval, as malware does to get its orders. Many normal apps do this too. |
+| Port scan detected | An internet address that tries more than 50 ports in 5 minutes |
+| Network port sweep | An internet address that tries one port on more than 20 of your addresses |
+| Remote Desktop brute force | An internet address that is blocked on port 3389 at least 25 times in 5 minutes |
+| Excessive failed connections | More than 5000 blocked connections from one address in 5 minutes |
+
+- **OpenObserve runs them once an hour**, each time on the hour before.
+- **Slow beacons:** Microsoft's beaconing rule needs more than 15 connections in an hour, and misses devices that make other connections in between. So log-sentry also installs a changed version, "counted per day". It runs once a day, at midnight UTC, and looks at the time between connections with the same address and port. That finds connections up to about 90 minutes apart. Neither version finds malware that varies its timing.
+- **They only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
+- **If the download fails**, the installed ones stay.
+- **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
+
+### Spamhaus DROP list
+
+The `rules` service downloads the [DROP list](https://www.spamhaus.org/drop/) by The Spamhaus Project once a day and compares it with the firewall logs once an hour. It lists networks that criminals control. The comparison happens on your computer, so no address from your logs is sent anywhere.
+
+- **High:** a connection with such a network that was allowed, in either direction.
+- **Medium:** a device on your network tried to reach one and was blocked.
+- **Left out:** blocked attempts from the internet, because those happen all the time.
+
+If the download fails, it keeps the last list and tries again an hour later. `rules list` shows the date of the list. To turn it off, set `LOG_SENTRY_SPAMHAUS_DROP=false`.
+
+### Review of the matches
+
+`sentry-cli run` reads `sigma_alerts` once an hour, half an hour behind, because OpenObserve stores a match some time after it happens. No setting is needed, and it does nothing until a rule has matched.
+
+- **One case** covers one rule, one device and one domain or address. It is not reported again for 24 hours.
+- **The most serious rules go first.** One review handles at most 30 cases, and the rest wait for the next one.
+- **More logs:** if the model answers `insufficient_evidence`, log-sentry searches 2 hours on either side instead of 10 minutes and asks once more. The model cannot choose what is searched.
+- **Benign matches stay on record** in `sigma_alerts` and `llm_triage`.
+
+## Triage
+
+The model gets one case at a time and answers with a verdict (`benign`, `suspicious`, `malicious` or `insufficient_evidence`), a severity, a confidence, evidence, an explanation and next checks.
+
+- **Log text is untrusted.** It is marked as data, and `<` and `>` are replaced, so it cannot use the model's control tags. The model has no tools and cannot trigger anything.
+- **Evidence is checked.** Each piece has to be an exact copy of part of one log line, as the model saw it.
+- **Bad answers are never guessed at.** An answer that is not valid is asked for once more. After that, the row gets the status `manual_review` and no verdict.
+
+The verdict is an opinion from a small model. Use `status`, `verdict` and `evidence` to decide what to look at first, not to dismiss alerts unseen.
+
+By default the server forces answers into a JSON schema, which is faster but stops the model from reasoning first. Set `LOG_SENTRY_REASONING=true` to let it reason and use the JSON at the end.
+
+### Tune the verdicts
+
+The `context` folder holds rules and facts about your network. The model gets only the files that apply to a case:
+
+| Files | Used for |
+|---|---|
+| `context/*.md` | Every case |
+| `context/ips_alert/*.md` | Alerts from the intrusion detection system |
+| `context/sigma_match/*.md` | Matches of Sigma rules |
+| `context/pihole_bypass/*.md` | Devices that bypass the DNS filter |
+| `context/devices/192.168.1.5.md` | Cases about the device with that address |
+
+Files in a folder are joined in the order of their names. `run` reads them again before it triages new cases, so there is no need to rebuild or restart.
+
+Base rules on [Sigma](https://github.com/SigmaHQ/sigma) where it has a rule that fits the logs. Name each rule, its ID and its authors in an HTML comment at the top of the file, as [dns.md](context/ips_alert/dns.md) does. Its licence requires that, and the model does not get the comments.
+
+The repository is public, so keep private details in `context/devices` or in a file whose name ends in `.local.md`. Git and the Docker image leave these out.
+
+- **Limits:** a file can have 150 lines. The shared rules and those of one detector can have 3000 characters together, and the notes about a device 1000.
+- **Mistakes are errors:** log-sentry does not triage while a folder has an unknown name or the shared rules are missing.
+- **Fixed rules:** the rules about untrusted log text and the format of the answer are in the code, so an edit cannot remove them.
+
+Run `sentry-cli eval` after a change to see its effect. It does not use the notes about devices.
+
+## Alerts
+
+`run` can also send alerts to any of these outputs. Each one is off until you set it.
+
+| Output | Turn it on with |
+|---|---|
+| An OpenObserve stream | `LOG_SENTRY_ALERT_STREAM=log_sentry_alerts` |
+| A log file for a collector such as Vector | `LOG_SENTRY_ALERT_FILE=/alerts/alerts.jsonl` |
+| An MQTT broker, for Home Assistant | `MQTT_URL=mqtt://192.168.1.10:1883`, with `MQTT_USER` and `MQTT_PASSWORD` if the broker needs them |
+
+`llm_triage` keeps the full result of every case. An alert is a short notice, and only for the results in `LOG_SENTRY_ALERT_ON`: `malicious`, `suspicious` and `manual_review` unless you change it. The other values are `insufficient_evidence` and `benign`.
+
+If an output fails, the scan and the other outputs carry on. Its alerts are saved, up to 500, and sent after a later scan. In rare cases an alert is sent twice, with the same `id`.
+
+To check your settings, send a test alert to every output that is on:
+
+```sh
+docker compose --profile detect run --rm --build detect test-alert
+```
+
+Alerts contain text from the logs and the model, which an attacker can influence. Control characters are removed, and the MQTT copy also leaves out the evidence and anything that could become a link, a tag or a template. Do not use alert text to decide what an automation does.
+
+### Home Assistant
+
+log-sentry uses [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery), so the entity `event.log_sentry_alert` appears by itself. Its `event_type` is the verdict or `manual_review`, and the other details are attributes. The connection is not encrypted, so only use a broker on your own network, with an MQTT user made for log-sentry. That user needs to publish to `log-sentry/alert` and `homeassistant/event/log_sentry/alert/config`.
+
+This automation sends a notification:
+
+```yaml
+alias: log-sentry alert
+triggers:
+  - trigger: state
+    entity_id: event.log_sentry_alert
+    not_from: unavailable
+    not_to: [unavailable, unknown]
+actions:
+  - action: notify.notify
+    data:
+      title: "log-sentry: {{ trigger.to_state.attributes.event_type }}"
+      message: "{{ trigger.to_state.attributes.explanation }}"
+```
+
+### Vector
+
+In Docker, the file is in the volume `log-sentry_alerts`. Mount it read-only in the Vector container, for example at `/var/log/log-sentry`, and add:
+
+```yaml
+sources:
+  log_sentry_file:
+    type: file
+    include: [/var/log/log-sentry/alerts.jsonl]
+transforms:
+  log_sentry_alerts:
+    type: remap
+    inputs: [log_sentry_file]
+    source: . = parse_json!(string!(.message))
+```
+
+Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, because log-sentry searches those. If it goes to OpenObserve, leave `LOG_SENTRY_ALERT_STREAM` unset, or you get every alert twice. At 10 MB the file is renamed to `alerts.jsonl.1` and a new one is started.
 
 ## Commands
 
@@ -65,8 +238,12 @@ LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 | `sentry-cli preload --watch` | Does the same, then checks every 30 seconds and loads the model again if it is gone, for example after a server restart. The container runs this. |
 | `sentry-cli preload --accept-digest` | Trusts the model's current digest after it has changed. |
 | `sentry-cli health` | Reports the memory used, the share in VRAM, the context size and the digest. Exits with 0 only if the model is loaded. |
-| `sentry-cli run` | Scans OpenObserve on a schedule. |
-| `sentry-cli run --once` | Scans once. Exits with 0 only if every check worked. |
+| `sentry-cli run` | Scans OpenObserve on a schedule and triages what it finds. |
+| `sentry-cli run --once` | Scans once. Exits with 0 only if every check and alert output worked. |
+| `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
+| `sentry-cli rules` | Keeps the Sigma rules in OpenObserve up to date. See [Sigma rules](#sigma-rules). |
+| `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
+| `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
 
@@ -81,6 +258,16 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` |
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
+| `OPENOBSERVE_RULES_USER` | none, needed by `rules` |
+| `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
+| `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
+| `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
+| `LOG_SENTRY_REASONING` | `false` |
+| `LOG_SENTRY_CONTEXT` | `context` |
+| `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |
+| `LOG_SENTRY_ALERT_STREAM`, `LOG_SENTRY_ALERT_FILE`, `MQTT_URL` | none, so no alerts are sent |
+| `MQTT_USER` | none |
+| `MQTT_PASSWORD_FILE` or `MQTT_PASSWORD` | none, needed with `MQTT_USER` |
 | `RUST_LOG` | `info` |
 
 The context size is fixed at 8192 tokens, because changing it makes the server reload the model.
@@ -121,8 +308,9 @@ cargo test -p sentry-detect --test detectors -- --ignored
 | Target | What it checks |
 |---|---|
 | `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
-| `detection` | Both checks and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
+| `detection` | Every check and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
 | `model_server` | The model client copes with any answer from the model server. |
+| `sigma_rule`, `sentinel_rule` | Text in a downloaded rule never leaves its quotes in the SQL. |
 
 Every target also fails on a panic, an integer overflow or a hang.
 

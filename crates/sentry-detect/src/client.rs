@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::Url;
+use reqwest::{RequestBuilder, Url};
 use secrecy::{ExposeSecret, SecretString};
 use sentry_core::{
     TimeRange,
@@ -19,16 +19,24 @@ pub enum SearchError {
     Http(#[from] HttpError),
     #[error("OpenObserve returned only part of the results")]
     Partial,
+    #[error("OpenObserve did not accept every row")]
+    WriteRejected,
     #[error("a log row does not have the expected fields: {0}")]
     UnexpectedRow(#[source] serde_json::Error),
 }
 
 impl SearchError {
+    /// Whether the search failed because nothing was ever stored there.
+    pub(crate) fn is_missing_stream(&self) -> bool {
+        matches!(self, Self::Http(HttpError::Status { message, .. })
+            if message.starts_with("Search stream not found"))
+    }
+
     fn is_retryable(&self) -> bool {
         match self {
             Self::Http(error) => error.is_retryable(),
             Self::Partial => true,
-            Self::UnexpectedRow(_) => false,
+            Self::WriteRejected | Self::UnexpectedRow(_) => false,
         }
     }
 }
@@ -90,29 +98,69 @@ struct SearchResponse {
     is_partial: bool,
 }
 
+#[derive(Deserialize)]
+struct WriteResponse {
+    status: Vec<WriteStatus>,
+}
+
+#[derive(Deserialize)]
+struct WriteStatus {
+    failed: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenObserveClient {
     http: reqwest::Client,
     search_url: Url,
+    org_url: Url,
     credentials: Credentials,
     options: OpenObserveOptions,
 }
 
 impl OpenObserveClient {
     pub fn new(config: &OpenObserveConfig, options: OpenObserveOptions) -> Result<Self, HttpError> {
-        let mut search_url = http::parse_base_url(&config.url)?;
+        let mut org_url = http::parse_base_url(&config.url)?;
         // Adding the org as a segment escapes it, so it cannot change the path.
-        search_url
+        org_url
             .path_segments_mut()
             .map_err(|()| HttpError::InvalidUrl("the URL cannot have a path".into()))?
             .pop_if_empty()
-            .extend(["api", &config.org, "_search"]);
+            .extend(["api", &config.org, ""]);
+        let search_url = join(&org_url, "_search")?;
         Ok(Self {
             http: http::client(options.connect_timeout)?,
             search_url,
+            org_url,
             credentials: config.credentials.clone(),
             options,
         })
+    }
+
+    /// Adds rows to a stream, which is created if it does not exist.
+    pub async fn write(&self, stream: &str, rows: &[Value]) -> Result<(), SearchError> {
+        let url = join(&self.org_url, &format!("{stream}/_json"))?;
+        let result: WriteResponse = self
+            .options
+            .retry
+            .run("write", HttpError::is_retryable, || async {
+                let request = self.request(url.clone()).json(rows);
+                read_json(send(request).await?).await
+            })
+            .await?;
+        if result.status.iter().any(|status| status.failed > 0) {
+            return Err(SearchError::WriteRejected);
+        }
+        Ok(())
+    }
+
+    fn request(&self, url: Url) -> RequestBuilder {
+        self.http
+            .post(url)
+            .basic_auth(
+                &self.credentials.user,
+                Some(self.credentials.password.expose_secret()),
+            )
+            .timeout(self.options.search_timeout)
     }
 
     /// Runs a query over `range` and returns at most `limit` rows. The query
@@ -137,15 +185,7 @@ impl OpenObserveClient {
             .options
             .retry
             .run("search", SearchError::is_retryable, || async {
-                let request = self
-                    .http
-                    .post(self.search_url.clone())
-                    .basic_auth(
-                        &self.credentials.user,
-                        Some(self.credentials.password.expose_secret()),
-                    )
-                    .timeout(self.options.search_timeout)
-                    .json(&body);
+                let request = self.request(self.search_url.clone()).json(&body);
                 let response: SearchResponse = read_json(send(request).await?).await?;
                 if response.is_partial {
                     return Err(SearchError::Partial);
@@ -157,4 +197,9 @@ impl OpenObserveClient {
         rows.truncate(limit);
         Ok(SearchResult { rows, truncated })
     }
+}
+
+fn join(base: &Url, path: &str) -> Result<Url, HttpError> {
+    base.join(path)
+        .map_err(|error| HttpError::InvalidUrl(error.to_string()))
 }

@@ -37,7 +37,7 @@ services:
       timeout: 30s
       start_period: 30m
 
-  # Scans OpenObserve and prints each case. Settings are in the README.
+  # Scans OpenObserve and triages what it finds. Settings are in the README.
   detect:
     profiles: ["detect"]
     build: .
@@ -45,15 +45,54 @@ services:
     restart: unless-stopped
     command: ["run"]
     environment:
+      LOG_SENTRY_SERVER_URL: ${LOG_SENTRY_SERVER_URL:-http://ollama:11434}
+      LOG_SENTRY_REASONING: ${LOG_SENTRY_REASONING:-false}
       LOG_SENTRY_STATE_DIR: /state
       OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
       OPENOBSERVE_USER: ${OPENOBSERVE_USER:-}
       OPENOBSERVE_PASSWORD_FILE: /run/secrets/openobserve_password
       LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
+      # Alert outputs. Each one is off while its setting is empty.
+      LOG_SENTRY_ALERT_ON: ${LOG_SENTRY_ALERT_ON:-malicious,suspicious,manual_review}
+      LOG_SENTRY_ALERT_STREAM: ${LOG_SENTRY_ALERT_STREAM:-}
+      LOG_SENTRY_ALERT_FILE: ${LOG_SENTRY_ALERT_FILE:-}
+      MQTT_URL: ${MQTT_URL:-}
+      MQTT_USER: ${MQTT_USER:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
     secrets: [openobserve_password]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - state:/state
+      - alerts:/alerts
+      # Rules for the model. The folder is read again for each scan.
+      - ${LOG_SENTRY_CONTEXT:-./context}:/context:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Keeps the Sigma rules in OpenObserve up to date. This is the only part with
+  # a sign-in that changes OpenObserve, and it never talks to the model.
+  rules:
+    profiles: ["rules"]
+    build: .
+    image: log-sentry:local
+    restart: unless-stopped
+    command: ["rules", "update", "--watch"]
+    environment:
+      LOG_SENTRY_STATE_DIR: /state
+      OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      LOG_SENTRY_SENTINEL_RULES: ${LOG_SENTRY_SENTINEL_RULES:-true}
+      LOG_SENTRY_SPAMHAUS_DROP: ${LOG_SENTRY_SPAMHAUS_DROP:-true}
+      OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
+      OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
+    secrets: [openobserve_rules_password]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - rules:/state
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -61,6 +100,8 @@ services:
 secrets:
   openobserve_password:
     file: ./secrets/openobserve_password
+  openobserve_rules_password:
+    file: ./secrets/openobserve_rules_password
 
 volumes:
   # External, so "docker compose down -v" cannot delete the downloaded model.
@@ -69,3 +110,7 @@ volumes:
     name: log-sentry_ollama
     external: true
   state:
+  rules:
+  # Mount this in Vector's container to collect the alert file.
+  alerts:
+    name: log-sentry_alerts

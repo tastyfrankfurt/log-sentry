@@ -8,12 +8,19 @@ use std::{
     time::Duration,
 };
 
+mod alerts;
+mod context;
+mod eval;
+mod rules;
 mod run;
+mod secret;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use sentry_core::{DEFAULT_MODEL, DEFAULT_SERVER_URL, DigestCheck, DigestStore, ModelConfig};
-use sentry_triage::{ClientOptions, ModelClient, Outcome, check_health, preload, watch};
+use sentry_triage::{
+    AnswerMode, ClientOptions, ModelClient, Outcome, check_health, preload, watch,
+};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -37,6 +44,9 @@ struct Settings {
     /// Model name
     #[arg(long, global = true, env = "LOG_SENTRY_MODEL", default_value = DEFAULT_MODEL)]
     model: String,
+    /// Let the model reason before it answers, which is much slower
+    #[arg(long, global = true, env = "LOG_SENTRY_REASONING")]
+    reasoning: bool,
     /// Folder that holds the recorded model digest
     #[arg(
         long,
@@ -53,8 +63,14 @@ enum Command {
     Preload(PreloadArgs),
     /// Report whether the model is loaded and how much of it is in VRAM
     Health,
-    /// Scan OpenObserve for suspicious activity on a schedule
+    /// Scan OpenObserve on a schedule and triage what it finds
     Run(run::RunArgs),
+    /// Send a test alert to every alert output that is on
+    TestAlert(run::TestAlertArgs),
+    /// Keep the Sigma rules in OpenObserve up to date
+    Rules(rules::RulesArgs),
+    /// Test the model on labelled cases
+    Eval(eval::EvalArgs),
 }
 
 #[derive(Args)]
@@ -96,11 +112,6 @@ async fn main() -> anyhow::Result<ExitCode> {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let args = match cli.command {
-        Command::Run(args) => return run::run(args, &cli.settings.state_dir).await,
-        Command::Preload(args) => Some(args),
-        Command::Health => None,
-    };
     let config = ModelConfig {
         server_url: cli.settings.server_url,
         model: cli.settings.model,
@@ -108,8 +119,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let client = ModelClient::new(&config, ClientOptions::default())?;
     let digests = DigestStore::new(&cli.settings.state_dir);
 
-    match args {
-        Some(args) => {
+    let mode = if cli.settings.reasoning {
+        AnswerMode::Reasoning
+    } else {
+        AnswerMode::Schema
+    };
+
+    match cli.command {
+        Command::Run(args) => run::run(args, &client, mode, &cli.settings.state_dir).await,
+        Command::TestAlert(args) => run::test_alerts(args, &cli.settings.state_dir).await,
+        Command::Rules(args) => rules::run(args, &cli.settings.state_dir).await,
+        Command::Eval(args) => eval::run(args, &client, mode).await,
+        Command::Preload(args) => {
             let wait = Duration::from_secs(args.wait);
             let first = preload(&client, &digests, wait, args.accept_digest).await;
             if args.watch {
@@ -126,7 +147,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        None => Ok(match check_health(&client, &digests).await? {
+        Command::Health => Ok(match check_health(&client, &digests).await? {
             Some(outcome) => {
                 println!("{}", describe(&outcome));
                 ExitCode::SUCCESS

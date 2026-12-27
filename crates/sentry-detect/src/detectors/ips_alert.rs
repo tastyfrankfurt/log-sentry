@@ -90,14 +90,19 @@ impl IpsAlert {
                 continue;
             }
             let mut lines = vec![one_line(&alert.message)];
-            if let Some(address) = device.address(client, alert.time).await? {
-                lines.extend(dns_lines(client, address, alert.time).await?);
+            let address = device.address(client, alert.time).await?;
+            if let Some(address) = address {
+                lines.extend(
+                    dns_lines(client, address, alert.time, DNS_WINDOW, MAX_CASE_LINES - 1).await?,
+                );
             }
             cases.push(Case {
                 detector: self.name(),
                 key,
+                device: address,
                 last_seen: alert.time,
                 lines,
+                ..Case::default()
             });
         }
         Ok(cases)
@@ -186,14 +191,45 @@ impl Device {
     }
 }
 
-async fn dns_lines(
+/// The latest IPS alerts that name the device, around a time.
+pub(super) async fn lines_about(
+    client: &OpenObserveClient,
+    device: IpAddr,
+    time: i64,
+    window: i64,
+    limit: usize,
+) -> Result<Vec<String>, SearchError> {
+    let range = TimeRange {
+        start: time.saturating_sub(window),
+        end: time.saturating_add(window),
+    };
+    let rows = client
+        .search(&render(ALERTS_SQL, &[]), range, MAX_ALERTS)
+        .await?;
+    Ok(rows
+        .parse::<Alert>()?
+        .iter()
+        .filter(|alert| {
+            ADDRESS_FIELDS.iter().any(|key| {
+                cef::field(&alert.message, key).and_then(|text| text.parse().ok()) == Some(device)
+            })
+        })
+        .take(limit)
+        .map(|alert| one_line(&alert.message))
+        .collect())
+}
+
+/// What the device looked up around a time, closest first.
+pub(super) async fn dns_lines(
     client: &OpenObserveClient,
     device: IpAddr,
     alert_time: i64,
+    window: i64,
+    limit: usize,
 ) -> Result<Vec<String>, SearchError> {
     let range = TimeRange {
-        start: alert_time.saturating_sub(DNS_WINDOW),
-        end: alert_time.saturating_add(DNS_WINDOW),
+        start: alert_time.saturating_sub(window),
+        end: alert_time.saturating_add(window),
     };
     let sql = render(
         DNS_SQL,
@@ -202,8 +238,7 @@ async fn dns_lines(
             ("alert_time", Param::Integer(alert_time)),
         ],
     );
-    // One line is taken by the alert itself.
-    let rows = client.search(&sql, range, MAX_CASE_LINES - 1).await?;
+    let rows = client.search(&sql, range, limit).await?;
     Ok(rows
         .parse::<DnsRow>()?
         .into_iter()

@@ -6,7 +6,7 @@ use sentry_core::{
     http::{self, HttpError, RetryPolicy, read_json, send, shorten},
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
+use serde_json::{Value, json};
 use tracing::{debug, info};
 
 use crate::ClientError;
@@ -21,6 +21,8 @@ pub struct ClientOptions {
     pub request_timeout: Duration,
     /// Limit for loading the model into memory.
     pub load_timeout: Duration,
+    /// Limit for one answer. A model on a CPU can need many minutes.
+    pub generate_timeout: Duration,
     /// Limit for a whole download attempt.
     pub pull_timeout: Duration,
     /// Limit for silence during a download.
@@ -34,6 +36,7 @@ impl Default for ClientOptions {
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(15),
             load_timeout: Duration::from_secs(15 * 60),
+            generate_timeout: Duration::from_secs(30 * 60),
             pull_timeout: Duration::from_secs(4 * 60 * 60),
             pull_idle_timeout: Duration::from_secs(2 * 60),
             retry: RetryPolicy::default(),
@@ -72,8 +75,14 @@ struct Version {
 }
 
 #[derive(Deserialize)]
-struct GenerateResponse {
-    done: bool,
+pub(crate) struct GenerateResponse {
+    pub done: bool,
+    #[serde(default)]
+    pub response: String,
+    #[serde(default)]
+    pub done_reason: Option<String>,
+    #[serde(default)]
+    pub prompt_eval_count: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +168,36 @@ impl ModelClient {
         } else {
             Err(HttpError::InvalidResponse("the load request did not finish".into()).into())
         }
+    }
+
+    /// Asks for one answer, without retrying. A `schema` forces the answer into
+    /// that shape, which also stops the model from reasoning.
+    pub(crate) async fn generate(
+        &self,
+        system: &str,
+        prompt: &str,
+        schema: Option<&Value>,
+        max_tokens: u32,
+    ) -> Result<GenerateResponse, ClientError> {
+        let mut body = json!({
+            "model": self.model,
+            "system": system,
+            "prompt": prompt,
+            "stream": false,
+            "think": schema.is_none(),
+            // An error is better than a prompt without its first part.
+            "truncate": false,
+            "keep_alive": -1,
+            "options": { "num_ctx": NUM_CTX, "temperature": 0, "num_predict": max_tokens },
+        });
+        if let Some(schema) = schema {
+            body["format"] = schema.clone();
+        }
+        let request = self
+            .request(Method::POST, "api/generate")?
+            .timeout(self.options.generate_timeout)
+            .json(&body);
+        Ok(read_json(send(request).await?).await?)
     }
 
     /// Downloads the model to the server.

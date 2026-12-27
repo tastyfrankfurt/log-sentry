@@ -118,6 +118,7 @@ static SETUP: LazyLock<(Harness, ModelClient)> = LazyLock::new(|| {
         connect_timeout: TIMEOUT,
         request_timeout: TIMEOUT,
         load_timeout: TIMEOUT,
+        generate_timeout: TIMEOUT,
         pull_timeout: TIMEOUT,
         pull_idle_timeout: TIMEOUT,
         retry: RETRY,

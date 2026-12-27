@@ -4,3 +4,7 @@
 .env
 /crates/sentry-fuzz/artifacts
 /crates/sentry-fuzz/corpus
+
+# Private notes about the network, for the model.
+/context/devices
+*.local.md

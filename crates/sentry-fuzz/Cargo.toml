@@ -20,6 +20,7 @@ arbitrary = { version = "1.5.0", features = ["derive"] }
 libfuzzer-sys = "0.4.13"
 sentry-core.workspace = true
 sentry-detect.workspace = true
+sentry-rules.workspace = true
 sentry-triage.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -45,5 +46,17 @@ bench = false
 [[bin]]
 name = "model_server"
 path = "fuzz_targets/model_server.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "sigma_rule"
+path = "fuzz_targets/sigma_rule.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "sentinel_rule"
+path = "fuzz_targets/sentinel_rule.rs"
 test = false
 bench = false

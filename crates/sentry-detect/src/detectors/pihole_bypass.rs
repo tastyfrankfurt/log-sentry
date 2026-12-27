@@ -72,12 +72,14 @@ impl PiholeBypass {
             cases.push(Case {
                 detector: self.name(),
                 key: device.src_ip.to_string(),
+                device: Some(device.src_ip),
                 last_seen: device.last_seen,
                 lines: lines
                     .parse::<Line>()?
                     .into_iter()
                     .map(|line| one_line(&line.message))
                     .collect(),
+                ..Case::default()
             });
         }
         Ok(cases)

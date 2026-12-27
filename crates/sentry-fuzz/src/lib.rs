@@ -159,3 +159,31 @@ async fn read_request(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Re
     stream.read_exact(&mut body).await?;
     Ok(Some(Request { body }))
 }
+
+/// The SQL without its string literals, or `None` if one does not end.
+pub fn without_literals(sql: &str) -> Option<String> {
+    let mut rest = String::new();
+    let mut characters = sql.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '\'' {
+            rest.push(character);
+            continue;
+        }
+        // Only a literal that starts with E has escapes with a backslash.
+        let escapes = rest.ends_with('E');
+        loop {
+            match characters.next()? {
+                '\\' if escapes => {
+                    characters.next()?;
+                }
+                '\'' if characters.peek() == Some(&'\'') => {
+                    characters.next();
+                }
+                '\'' => break,
+                _ => {}
+            }
+        }
+        rest.push(' ');
+    }
+    Some(rest)
+}
