@@ -10,6 +10,8 @@ allow = [
     "MIT",
     "Unicode-3.0",
 ]
+# Only the fuzz targets use it, and they are never released.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "warn"

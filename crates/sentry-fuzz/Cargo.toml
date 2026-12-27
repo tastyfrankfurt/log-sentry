@@ -1,0 +1,49 @@
+[package]
+name = "sentry-fuzz"
+description = "Fuzz targets for log-sentry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+
+# All of this is test code, so it may panic and does not use the workspace lints.
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+arbitrary = { version = "1.5.0", features = ["derive"] }
+libfuzzer-sys = "0.4.13"
+sentry-core.workspace = true
+sentry-detect.workspace = true
+sentry-triage.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
+tracing-subscriber.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "cef_field"
+path = "fuzz_targets/cef_field.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "detection"
+path = "fuzz_targets/detection.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "model_server"
+path = "fuzz_targets/model_server.rs"
+test = false
+bench = false

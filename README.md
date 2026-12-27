@@ -107,3 +107,25 @@ One test runs the SQL on a real OpenObserve. It writes made-up logs, so only use
 ```sh
 cargo test -p sentry-detect --test detectors -- --ignored
 ```
+
+### Fuzzing
+
+`crates/sentry-fuzz` feeds made-up hostile input to the code that handles text from the network. It uses [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly compiler and runs on Linux or macOS. On Windows, use WSL.
+
+| Target | What it checks |
+|---|---|
+| `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
+| `detection` | Both checks and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
+| `model_server` | The model client copes with any answer from the model server. |
+
+Every target also fails on a panic, an integer overflow or a hang.
+
+```sh
+rustup toolchain install nightly
+cargo install cargo-fuzz --locked
+cargo +nightly fuzz run --fuzz-dir crates/sentry-fuzz detection
+```
+
+It runs until it finds a problem or you stop it. To stop after ten minutes, add `-- -max_total_time=600`. A failing input is saved in `crates/sentry-fuzz/artifacts`, which Git ignores. If it shows a way to attack log-sentry, do not post it in a public issue.
+
+CI runs every target for a minute on each pull request and for 15 minutes once a week.

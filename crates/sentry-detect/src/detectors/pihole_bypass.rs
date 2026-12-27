@@ -4,7 +4,7 @@ use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
-use super::MAX_CASE_LINES;
+use super::{MAX_CASE_LINES, one_line};
 use crate::{
     Detector, DetectorFuture, OpenObserveClient, SearchError,
     sql::{Param, render},
@@ -76,7 +76,7 @@ impl PiholeBypass {
                 lines: lines
                     .parse::<Line>()?
                     .into_iter()
-                    .map(|line| line.message)
+                    .map(|line| one_line(&line.message))
                     .collect(),
             });
         }
