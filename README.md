@@ -63,6 +63,66 @@ The verdict is an opinion from a small model. Use `status`, `verdict` and `evide
 
 By default the server forces answers into a JSON schema, which is faster but stops the model from reasoning first. Set `LOG_SENTRY_REASONING=true` to let it reason and use the JSON at the end.
 
+## Alerts
+
+`run` can also send alerts to any of these outputs. Each one is off until you set it.
+
+| Output | Turn it on with |
+|---|---|
+| An OpenObserve stream | `LOG_SENTRY_ALERT_STREAM=log_sentry_alerts` |
+| A log file for a collector such as Vector | `LOG_SENTRY_ALERT_FILE=/alerts/alerts.jsonl` |
+| An MQTT broker, for Home Assistant | `MQTT_URL=mqtt://192.168.1.10:1883`, with `MQTT_USER` and `MQTT_PASSWORD` if the broker needs them |
+
+`llm_triage` keeps the full result of every case. An alert is a short notice, and only for the results in `LOG_SENTRY_ALERT_ON`: `malicious`, `suspicious` and `manual_review` unless you change it. The other values are `insufficient_evidence` and `benign`.
+
+If an output fails, the scan and the other outputs carry on. Its alerts are saved, up to 500, and sent after a later scan. In rare cases an alert is sent twice, with the same `id`.
+
+To check your settings, send a test alert to every output that is on:
+
+```sh
+docker compose --profile detect run --rm --build detect test-alert
+```
+
+Alerts contain text from the logs and the model, which an attacker can influence. Control characters are removed, and the MQTT copy also leaves out the evidence and anything that could become a link, a tag or a template. Do not use alert text to decide what an automation does.
+
+### Home Assistant
+
+log-sentry uses [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery), so the entity `event.log_sentry_alert` appears by itself. Its `event_type` is the verdict or `manual_review`, and the other details are attributes. The connection is not encrypted, so only use a broker on your own network, with an MQTT user made for log-sentry. That user needs to publish to `log-sentry/alert` and `homeassistant/event/log_sentry/alert/config`.
+
+This automation sends a notification:
+
+```yaml
+alias: log-sentry alert
+triggers:
+  - trigger: state
+    entity_id: event.log_sentry_alert
+    not_from: unavailable
+    not_to: [unavailable, unknown]
+actions:
+  - action: notify.notify
+    data:
+      title: "log-sentry: {{ trigger.to_state.attributes.event_type }}"
+      message: "{{ trigger.to_state.attributes.explanation }}"
+```
+
+### Vector
+
+In Docker, the file is in the volume `log-sentry_alerts`. Mount it read-only in the Vector container, for example at `/var/log/log-sentry`, and add:
+
+```yaml
+sources:
+  log_sentry_file:
+    type: file
+    include: [/var/log/log-sentry/alerts.jsonl]
+transforms:
+  log_sentry_alerts:
+    type: remap
+    inputs: [log_sentry_file]
+    source: . = parse_json!(string!(.message))
+```
+
+Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, because log-sentry searches those. If it goes to OpenObserve, leave `LOG_SENTRY_ALERT_STREAM` unset, or you get every alert twice. At 10 MB the file is renamed to `alerts.jsonl.1` and a new one is started.
+
 ## Commands
 
 | Command | What it does |
@@ -72,8 +132,9 @@ By default the server forces answers into a JSON schema, which is faster but sto
 | `sentry-cli preload --accept-digest` | Trusts the model's current digest after it has changed. |
 | `sentry-cli health` | Reports the memory used, the share in VRAM, the context size and the digest. Exits with 0 only if the model is loaded. |
 | `sentry-cli run` | Scans OpenObserve on a schedule and triages what it finds. |
-| `sentry-cli run --once` | Scans once. Exits with 0 only if every check worked. |
+| `sentry-cli run --once` | Scans once. Exits with 0 only if every check and alert output worked. |
 | `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
+| `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
 | `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
@@ -90,6 +151,10 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
 | `LOG_SENTRY_REASONING` | `false` |
+| `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |
+| `LOG_SENTRY_ALERT_STREAM`, `LOG_SENTRY_ALERT_FILE`, `MQTT_URL` | none, so no alerts are sent |
+| `MQTT_USER` | none |
+| `MQTT_PASSWORD_FILE` or `MQTT_PASSWORD` | none, needed with `MQTT_USER` |
 | `RUST_LOG` | `info` |
 
 The context size is fixed at 8192 tokens, because changing it makes the server reload the model.

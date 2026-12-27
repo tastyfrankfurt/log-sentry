@@ -8,8 +8,10 @@ use std::{
     time::Duration,
 };
 
+mod alerts;
 mod eval;
 mod run;
+mod secret;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
@@ -61,6 +63,8 @@ enum Command {
     Health,
     /// Scan OpenObserve on a schedule and triage what it finds
     Run(run::RunArgs),
+    /// Send a test alert to every alert output that is on
+    TestAlert(run::TestAlertArgs),
     /// Test the model on labelled cases
     Eval(eval::EvalArgs),
 }
@@ -119,6 +123,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
     match cli.command {
         Command::Run(args) => run::run(args, &client, mode, &cli.settings.state_dir).await,
+        Command::TestAlert(args) => run::test_alerts(args, &cli.settings.state_dir).await,
         Command::Eval(args) => eval::run(args, &client, mode).await,
         Command::Preload(args) => {
             let wait = Duration::from_secs(args.wait);
