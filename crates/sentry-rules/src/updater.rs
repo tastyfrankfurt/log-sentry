@@ -77,6 +77,13 @@ pub struct State {
     pub sentinel_checked_at: Option<i64>,
 }
 
+impl State {
+    /// Reads what the updater saved in `state_dir`.
+    pub fn read(state_dir: &Path) -> Result<Self, StateError> {
+        StateFile::new(state_dir, FILE_NAME).read()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UpdaterOptions {
     /// How much of the past each rule is tried on.

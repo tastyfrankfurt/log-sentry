@@ -11,6 +11,7 @@ use std::{
 mod alerts;
 mod context;
 mod eval;
+mod replay;
 mod rules;
 mod run;
 mod secret;
@@ -69,6 +70,8 @@ enum Command {
     TestAlert(run::TestAlertArgs),
     /// Keep the Sigma rules in OpenObserve up to date
     Rules(rules::RulesArgs),
+    /// Test the installed rules with real, harmless traffic
+    Replay(replay::ReplayArgs),
     /// Test the model on labelled cases
     Eval(eval::EvalArgs),
 }
@@ -129,6 +132,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Run(args) => run::run(args, &client, mode, &cli.settings.state_dir).await,
         Command::TestAlert(args) => run::test_alerts(args, &cli.settings.state_dir).await,
         Command::Rules(args) => rules::run(args, &cli.settings.state_dir).await,
+        Command::Replay(args) => replay::run(args, &cli.settings.state_dir).await,
         Command::Eval(args) => eval::run(args, &client, mode).await,
         Command::Preload(args) => {
             let wait = Duration::from_secs(args.wait);

@@ -6,7 +6,7 @@ use std::{
 
 use sentry_core::{Case, RuleInfo, TimeRange};
 use serde::Deserialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{MAX_CASE_LINES, ips_alert, one_line};
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
 };
 
 const MATCHES_SQL: &str = include_str!("../../sql/sigma_matches.sql");
+const REPLAY_SQL: &str = include_str!("../../sql/replay_tests.sql");
 const TARGET_DNS_SQL: &str = include_str!("../../sql/target_dns.sql");
 const TARGET_FIREWALL_SQL: &str = include_str!("../../sql/target_firewall.sql");
 const DEVICE_BLOCKED_SQL: &str = include_str!("../../sql/device_blocked.sql");
@@ -30,6 +31,8 @@ const DAY: i64 = 24 * 60 * MINUTE;
 /// A match is stored up to 17 minutes after it happened, with the time of the
 /// activity. Reading further behind leaves room for a slow run.
 const DELAY: i64 = 30 * MINUTE;
+/// Longer than a test of the rules takes, from its first row to its last.
+const TEST_TIME: i64 = 60 * MINUTE;
 const NEAR: i64 = 10 * MINUTE;
 const WIDE: i64 = 120 * MINUTE;
 const TARGET_HISTORY: i64 = 7 * DAY;
@@ -59,6 +62,32 @@ struct Match {
     source_stream: String,
     matches: u64,
     last_seen: i64,
+}
+
+/// A test of a rule by `sentry-cli replay`.
+#[derive(Deserialize)]
+struct RuleTest {
+    rule_id: String,
+    device: String,
+    /// Empty if the rule counts, because its matches have no target.
+    target: String,
+    started_at: i64,
+    ended_at: i64,
+}
+
+impl RuleTest {
+    /// Whether this test caused the match. It has to be the same rule, device
+    /// and target, so that a test does not hide anything else.
+    fn caused(&self, found: &Match) -> bool {
+        self.rule_id == found.rule_id
+            && Some(&self.device) == found.device.as_ref()
+            && found
+                .target
+                .as_deref()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(&self.target)
+            && (self.started_at..=self.ended_at).contains(&found.last_seen)
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,10 +130,21 @@ impl SigmaMatch {
             );
         }
 
+        let mut found = found.parse::<Match>()?;
+        if !found.is_empty() {
+            let tests = rule_tests(client, range).await?;
+            let before = found.len();
+            found.retain(|row| !tests.iter().any(|test| test.caused(row)));
+            let left_out = before - found.len();
+            if left_out > 0 {
+                info!(left_out, "left out matches that a test of the rules caused");
+            }
+        }
+
         // The rows are sorted, so the cases are too.
         let mut cases: Vec<Case> = Vec::new();
         let mut positions = HashMap::new();
-        for row in found.parse::<Match>()? {
+        for row in found {
             let target = row.target.as_deref().unwrap_or_default();
             let device = row.device.as_deref().unwrap_or("unknown");
             let key = format!("{} {device} {}", row.rule_id, group(target));
@@ -190,6 +230,25 @@ impl Detector for SigmaMatch {
             *case = wider;
             Ok(changed)
         })
+    }
+}
+
+/// The tests that can have caused a match in `range`.
+async fn rule_tests(
+    client: &OpenObserveClient,
+    range: TimeRange,
+) -> Result<Vec<RuleTest>, SearchError> {
+    let range = TimeRange {
+        start: range.start.saturating_sub(TEST_TIME),
+        end: range.end.saturating_add(TEST_TIME),
+    };
+    match client
+        .search(&render(REPLAY_SQL, &[]), range, MAX_ROWS)
+        .await
+    {
+        // The stream only exists after the first test.
+        Err(error) if error.is_missing_stream() => Ok(Vec::new()),
+        found => found?.parse(),
     }
 }
 
@@ -374,6 +433,47 @@ mod tests {
         ] {
             assert_eq!(group(target), expected);
         }
+    }
+
+    #[test]
+    fn a_test_only_hides_its_own_match() {
+        let test = RuleTest {
+            rule_id: "r1".into(),
+            device: "192.168.1.9".into(),
+            target: "a.test".into(),
+            started_at: 10,
+            ended_at: 20,
+        };
+        let found = |rule: &str, device: &str, target: Option<&str>, last_seen| Match {
+            rule_id: rule.into(),
+            device: Some(device.into()),
+            target: target.map(Into::into),
+            detail: None,
+            title: String::new(),
+            level: String::new(),
+            author: String::new(),
+            about: None,
+            url: String::new(),
+            source_stream: String::new(),
+            matches: 1,
+            last_seen,
+        };
+        assert!(test.caused(&found("r1", "192.168.1.9", Some("A.test"), 20)));
+        for other in [
+            found("r2", "192.168.1.9", Some("a.test"), 20),
+            found("r1", "192.168.1.8", Some("a.test"), 20),
+            found("r1", "192.168.1.9", Some("b.test"), 20),
+            found("r1", "192.168.1.9", None, 20),
+            found("r1", "192.168.1.9", Some("a.test"), 21),
+            found("r1", "192.168.1.9", Some("a.test"), 9),
+        ] {
+            assert!(!test.caused(&other), "{} {:?}", other.rule_id, other.target);
+        }
+        let counts = RuleTest {
+            target: String::new(),
+            ..test
+        };
+        assert!(counts.caused(&found("r1", "192.168.1.9", None, 15)));
     }
 
     #[test]

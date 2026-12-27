@@ -131,7 +131,7 @@ pub(crate) fn one_line(sql: &str) -> String {
 
 /// The kinds of log that rules are used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Stream {
+pub(crate) enum Stream {
     Pihole,
     Unifi,
 }
@@ -174,7 +174,7 @@ impl Stream {
     }
 
     /// The rows that can match at all.
-    fn source(self) -> String {
+    pub(crate) fn source(self) -> String {
         match self {
             Self::Pihole => "\"pihole\" WHERE action = 'query'".into(),
             Self::Unifi => {

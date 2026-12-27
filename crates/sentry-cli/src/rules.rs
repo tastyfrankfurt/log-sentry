@@ -17,8 +17,8 @@ use tracing::{error, info};
 
 use crate::{run::now, secret};
 
-const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
-const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
+pub const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
+pub const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long to wait after a failed update.

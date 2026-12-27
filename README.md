@@ -125,6 +125,34 @@ The `rules` service downloads the [DROP list](https://www.spamhaus.org/drop/) by
 
 If the download fails, it keeps the last list and tries again an hour later. `rules list` shows the date of the list. To turn it off, set `LOG_SENTRY_SPAMHAUS_DROP=false`.
 
+### Test the rules
+
+`sentry-cli replay` proves that the installed rules work from end to end. It makes real lookups that Pi-hole logs, waits until OpenObserve has run the rules, and reports which ones stored a match in `sigma_alerts`. It reads the rules that are installed at that moment, so it needs no changes when they are updated.
+
+It takes up to 25 minutes, and only runs when you start it. Give it a free address on the Docker network that Pi-hole is on, for example a `macvlan` network. Then its matches are easy to tell apart, and Pi-hole's limit of 1000 lookups a minute does not hit your other containers. Without its own address, it leaves out the rules that need many lookups. Add to `.env`:
+
+```sh
+LOG_SENTRY_REPLAY_DNS=192.168.1.2
+LOG_SENTRY_REPLAY_NETWORK=lan
+LOG_SENTRY_REPLAY_ADDRESS=192.168.1.250
+```
+
+Look at what it would send first, then run it:
+
+```sh
+docker compose --profile replay run --rm --build replay replay --dry-run
+docker compose --profile replay run --rm replay
+```
+
+It exits with 0 only if every rule that it tested reacted. For a rule that failed, the report says whether the logs were missing or its pipeline stored nothing. The results are also in the `log_sentry_replay` stream.
+
+- **Little to store:** in December 2026 it made about 1,200 lookups. About 1,050 of them are for the rule about too many DNS requests. To test a single rule, add `--rule <id>`.
+- **No contact with criminals:** it only looks names up, and never connects to them. Where a rule allows it, the name ends in `.test`, which never leaves your network. The dry run shows which names go to the internet. Your intrusion detection system may report those, or block your resolver if it is set to block.
+- **Matches stay in `sigma_alerts`**, because OpenObserve can only delete whole periods. The hourly review leaves out matches that have the rule, device, target and time of a test. No rule ignores the container, so it is not a blind spot. Alerts from other checks, such as `ips_alert`, are still triaged.
+- **Scan rules** need connections that your firewall blocks and logs. Add `--blocked-address` with a private address that the container is not allowed to reach. It then tries 13 ports there and 13 addresses that start the same.
+- **The rule about DNS in the firewall log** needs `--outside-dns`, which sends about 1,050 packets to an address that is reserved for documentation. The `pihole_bypass` check will report that.
+- **Not tested:** rules that would need contact with a criminal's server, Microsoft's rules, which run once an hour or a day, and the Spamhaus list.
+
 ### Review of the matches
 
 `sentry-cli run` reads `sigma_alerts` once an hour, half an hour behind, because OpenObserve stores a match some time after it happens. No setting is needed, and it does nothing until a rule has matched.
@@ -242,6 +270,7 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli run --once` | Scans once. Exits with 0 only if every check and alert output worked. |
 | `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
 | `sentry-cli rules` | Keeps the Sigma rules in OpenObserve up to date. See [Sigma rules](#sigma-rules). |
+| `sentry-cli replay` | Tests the installed rules with real traffic. See [Test the rules](#test-the-rules). |
 | `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
 | `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
 
@@ -262,6 +291,9 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
+| `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
+| `LOG_SENTRY_REPLAY_BLOCKED_ADDRESS` | none |
+| `LOG_SENTRY_REPLAY_OUTSIDE_DNS` | `false` |
 | `LOG_SENTRY_REASONING` | `false` |
 | `LOG_SENTRY_CONTEXT` | `context` |
 | `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |

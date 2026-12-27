@@ -97,6 +97,44 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Tests the installed rules with real, harmless traffic, and stops. The README
+  # says how to set it up.
+  replay:
+    profiles: ["replay"]
+    build: .
+    image: log-sentry:local
+    container_name: log-sentry-replay
+    command: ["replay"]
+    environment:
+      LOG_SENTRY_STATE_DIR: /state
+      LOG_SENTRY_REPLAY_DNS: ${LOG_SENTRY_REPLAY_DNS:-}
+      # Not OPENOBSERVE_URL, because this container is on another network.
+      OPENOBSERVE_URL: ${LOG_SENTRY_REPLAY_OPENOBSERVE_URL:-http://host.docker.internal:5080}
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
+      OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
+    secrets: [openobserve_rules_password]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      # Its own address, so that Pi-hole can tell it from other containers.
+      lan:
+        ipv4_address: ${LOG_SENTRY_REPLAY_ADDRESS:-}
+        gw_priority: 1
+      # To reach OpenObserve on this computer.
+      default:
+    volumes:
+      - rules:/state:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  # The Docker network that Pi-hole is on.
+  lan:
+    name: ${LOG_SENTRY_REPLAY_NETWORK:-lan}
+    external: true
+
 secrets:
   openobserve_password:
     file: ./secrets/openobserve_password

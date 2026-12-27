@@ -1847,6 +1847,7 @@ dependencies = [
  "sentry-alert",
  "sentry-core",
  "sentry-detect",
+ "sentry-replay",
  "sentry-rules",
  "sentry-triage",
  "serde",
@@ -1900,6 +1901,23 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "sentry-replay"
+version = "0.2.0"
+dependencies = [
+ "secrecy",
+ "sentry-core",
+ "sentry-detect",
+ "sentry-rules",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]

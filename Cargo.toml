@@ -14,6 +14,7 @@ publish = false
 sentry-alert = { path = "crates/sentry-alert", version = "0.2.0" }
 sentry-core = { path = "crates/sentry-core", version = "0.2.0" }
 sentry-detect = { path = "crates/sentry-detect", version = "0.2.0" }
+sentry-replay = { path = "crates/sentry-replay", version = "0.2.0" }
 sentry-rules = { path = "crates/sentry-rules", version = "0.2.0" }
 sentry-triage = { path = "crates/sentry-triage", version = "0.2.0" }
 
