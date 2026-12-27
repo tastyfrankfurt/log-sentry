@@ -14,7 +14,7 @@ pub const ALERT_STREAM: &str = "sigma_alerts";
 /// How often each rule runs, and how much time each run covers.
 pub const INTERVAL_MINUTES: u32 = 15;
 /// Leaves time for the logs to arrive.
-const DELAY_MINUTES: u32 = 2;
+pub(crate) const DELAY_MINUTES: u32 = 2;
 /// Marks the pipelines that belong to log-sentry. No others are touched.
 const PREFIX: &str = "log_sentry_sigma_";
 /// The most rows that one run of a rule can store, so that a flood of

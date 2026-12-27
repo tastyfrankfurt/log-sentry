@@ -15,4 +15,6 @@ Source: https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e
 - A name on a list of known malware or attacker domains is malicious unless the name only looks similar. One lookup is enough.
 - A mining pool, Cobalt Strike name or callback service is malicious or suspicious, unless the notes about the device explain it.
 - Services with normal uses, such as Telegram, file sharing, link shorteners, developer tunnels and nip.io, are benign on their own. They are suspicious together with an IPS alert or with other unusual names from the same device.
+- A rule that counts, such as "15 dst_port in 1440 min", is about how many. Many blocked ports or addresses inside the home network are suspicious. The same few targets again and again usually mean an app that keeps trying, which is benign.
+- A device called "unclear" has a name that looks like a log field, which is suspicious.
 - Use "insufficient_evidence" only if more log lines from the same device could settle it.

@@ -64,6 +64,8 @@ struct World {
     archive: Vec<u8>,
     pipelines: Vec<Value>,
     changes: Vec<String>,
+    written: Vec<Value>,
+    ranges: Vec<(i64, i64)>,
     /// Searches that contain the first text get the second as an answer.
     searches: Vec<(&'static str, u16, Value)>,
     /// Pipelines with this text in the search are refused.
@@ -79,7 +81,14 @@ impl World {
             return ResponseTemplate::new(200).set_body_bytes(self.archive.clone());
         }
         let body: Value = request.body_json().unwrap_or_default();
+        if path == "/api/default/sigma_alerts/_json" {
+            self.written.extend(body.as_array().unwrap().clone());
+            return ResponseTemplate::new(200)
+                .set_body_json(json!({ "status": [{ "failed": 0 }] }));
+        }
         if path == "/api/default/_search" {
+            let time = |name: &str| body["query"][name].as_i64().unwrap();
+            self.ranges.push((time("start_time"), time("end_time")));
             let sql = body["query"]["sql"].as_str().unwrap();
             let (status, answer) = self
                 .searches
@@ -445,4 +454,84 @@ fn text_in_a_rule_cannot_leave_its_quotes() {
     ] {
         assert!(sql.contains(expected), "{sql}");
     }
+}
+
+/// A made-up rule in Sigma's older format, which can count matches.
+fn counting_rule(number: u8, detection: &str, source: &str) -> (String, String) {
+    let text = format!(
+        "title: Rule {number}\nid: {}\nstatus: unsupported\nlevel: medium\n\
+         logsource:\n    category: {source}\ndetection:\n{detection}\n",
+        id(number)
+    );
+    (format!("unsupported/network/{number:02}.yml"), text)
+}
+
+#[tokio::test]
+async fn a_rule_that_counts_gets_the_time_it_needs() {
+    let scan = "    selection:\n        action: denied\n    timeframe: 24h\n    \
+                condition: selection | count(dst_port) by src_ip > 10";
+    let flood = "    selection:\n        query: '*'\n    timeframe: 1m\n    \
+                 condition: selection | count() by src_ip > 1000";
+    let setup = setup(&[
+        counting_rule(1, scan, "firewall"),
+        counting_rule(2, flood, "dns"),
+        counting_rule(3, &scan.replace("denied", "drop"), "firewall"),
+        counting_rule(4, &scan.replace("by src_ip", "by dst_ip"), "firewall"),
+        counting_rule(5, &scan.replace("(dst_port)", "(bytes)"), "firewall"),
+        counting_rule(6, &scan.replace("24h", "7d"), "firewall"),
+        // Without a count, the status means what it says.
+        counting_rule(
+            7,
+            "    selection:\n        query: a\n    condition: selection",
+            "dns",
+        ),
+    ])
+    .await;
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+
+    let reasons: Vec<&str> = report
+        .skipped
+        .iter()
+        .map(|item| item.reason.as_str())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "looks for an action that these logs do not have",
+            "counts by dst_ip",
+            "uses the field bytes",
+            "counts over 7d, which is not supported",
+            "is no longer supported by Sigma",
+        ]
+    );
+    let world = setup.world.lock().unwrap();
+    // A pipeline would run the first one only once a day.
+    assert_eq!(world.installed(), [&name(2)]);
+}
+
+#[tokio::test]
+async fn log_sentry_runs_the_rules_that_count_over_a_day() {
+    let scan = "    selection:\n        action: denied\n    timeframe: 24h\n    \
+                condition: selection | count(dst_port) by src_ip > 10";
+    let setup = setup(&[counting_rule(1, scan, "firewall")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    let minute = 60_000_000;
+    let row = |time: i64| json!({ "_timestamp": time, "device": "192.168.1.20" });
+    setup.world.lock().unwrap().searches = vec![(
+        "counted > 10",
+        200,
+        json!({ "hits": [row(NOW - 10 * minute), row(NOW - 60 * minute)] }),
+    )];
+
+    // The second scan ended an hour ago, so an earlier run stored it.
+    assert_eq!(setup.updater.count(NOW).await.unwrap(), 1);
+    let quarter = 15 * minute;
+    assert_eq!(setup.updater.count(NOW + quarter).await.unwrap(), 0);
+
+    let world = setup.world.lock().unwrap();
+    assert_eq!(world.written, [row(NOW - 10 * minute)]);
+    let last = world.ranges.last().unwrap();
+    assert_eq!(last.1, NOW + quarter - 2 * minute);
+    assert_eq!(last.1 - last.0, 1440 * minute);
 }

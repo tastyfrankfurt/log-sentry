@@ -190,6 +190,27 @@ async fn mock_matches(status: u16, matches: Value) -> MockServer {
                     { "_timestamp": 1, "message": alert("src=192.168.1.20 dst=203.0.113.9") },
                     { "_timestamp": 1, "message": alert("src=192.168.1.2 dst=203.0.113.9") },
                 ])
+            } else if sql.contains("Blocked by Firewall") {
+                let blocked = |fields: &str| {
+                    let head = "0|Ubiquiti|UniFi Network|1.0|203|Blocked by Firewall|4|proto=UDP";
+                    json!({ "_timestamp": 1, "message": format!("{head} {fields} msg=Blocked.") })
+                };
+                let mut rows = vec![
+                    blocked("dpt=1 UNIFIsrcClientAlias=x UNIFIsrcClientIp=192.168.1.20"),
+                    // The alias is a fake address, so the source is not clear.
+                    blocked(
+                        "dpt=2 UNIFIsrcClientAlias=UNIFIsrcClientIp=192.168.1.20 \
+                             UNIFIsrcClientIp=192.168.1.66",
+                    ),
+                ];
+                for port in [
+                    7000, 7000, 7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7009,
+                ] {
+                    rows.push(blocked(&format!(
+                        "dpt={port} UNIFIdstDeviceIp=192.168.1.1 UNIFIsrcClientIp=192.168.1.20"
+                    )));
+                }
+                json!(rows)
             } else if sql.contains("domain, qtype") {
                 json!([{ "domain": "b.example", "qtype": "A", "queries": 1, "first_seen": "T" }])
             } else if sql.contains("dst_port") {
@@ -245,6 +266,17 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
             "last 7 days: device=192.168.1.77 contacted x.evil.example times=5 \
              first=100 min before the match",
             &alert("src=192.168.1.20 dst=203.0.113.9"),
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7000 proto=UDP times=2",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7001 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7002 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7003 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7004 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7005 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7006 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7007 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7008 proto=UDP times=1",
+            "blocked src=192.168.1.20 dst=192.168.1.1 port=7009 proto=UDP times=1",
+            "blocked src=192.168.1.20 and 1 other targets",
             "firewall src=192.168.1.20 dst=198.51.100.4 port=443 times=2 \
              first=2 min before the match",
             "T dns client=192.168.1.20 type=A domain=b.example queries=1",

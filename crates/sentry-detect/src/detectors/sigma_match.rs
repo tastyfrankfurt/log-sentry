@@ -1,4 +1,8 @@
-use std::{collections::HashMap, net::IpAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+    time::Duration,
+};
 
 use sentry_core::{Case, RuleInfo, TimeRange};
 use serde::Deserialize;
@@ -6,13 +10,14 @@ use tracing::warn;
 
 use super::{MAX_CASE_LINES, ips_alert, one_line};
 use crate::{
-    Detector, DetectorFuture, LinesFuture, OpenObserveClient, SearchError, WidenFuture,
+    Detector, DetectorFuture, LinesFuture, OpenObserveClient, SearchError, WidenFuture, cef,
     sql::{Domain, Param, render},
 };
 
 const MATCHES_SQL: &str = include_str!("../../sql/sigma_matches.sql");
 const TARGET_DNS_SQL: &str = include_str!("../../sql/target_dns.sql");
 const TARGET_FIREWALL_SQL: &str = include_str!("../../sql/target_firewall.sql");
+const DEVICE_BLOCKED_SQL: &str = include_str!("../../sql/device_blocked.sql");
 const DEVICE_FIREWALL_SQL: &str = include_str!("../../sql/device_firewall.sql");
 
 const MAX_ROWS: usize = 5000;
@@ -33,6 +38,8 @@ const MAX_MATCH_LINES: usize = 8;
 const MAX_TARGET_LINES: usize = 5;
 const MAX_IPS_LINES: usize = 5;
 const MAX_FIREWALL_LINES: usize = 10;
+const MAX_BLOCKED_ROWS: usize = 1000;
+const MAX_BLOCKED_LINES: usize = 10;
 
 /// Reviews what the Sigma rules in OpenObserve matched, once an hour.
 #[derive(Debug, Clone, Default)]
@@ -52,6 +59,11 @@ struct Match {
     source_stream: String,
     matches: u64,
     last_seen: i64,
+}
+
+#[derive(Deserialize)]
+struct Blocked {
+    message: String,
 }
 
 /// Something that was seen a number of times.
@@ -206,6 +218,7 @@ async fn related(
         lines.extend(
             ips_alert::lines_about(client, device, case.last_seen, window, MAX_IPS_LINES).await?,
         );
+        lines.extend(blocked_lines(client, device, case.last_seen, window).await?);
         lines.extend(firewall_lines(client, device, case.last_seen, window).await?);
         let left = MAX_CASE_LINES.saturating_sub(case.lines.len() + lines.len());
         lines.extend(ips_alert::dns_lines(client, device, case.last_seen, window, left).await?);
@@ -270,6 +283,49 @@ async fn firewall_lines(
             ))
         })
         .collect())
+}
+
+/// What the firewall stopped the device from reaching, most often first.
+async fn blocked_lines(
+    client: &OpenObserveClient,
+    device: IpAddr,
+    time: i64,
+    window: i64,
+) -> Result<Vec<String>, SearchError> {
+    let range = TimeRange {
+        start: time.saturating_sub(window),
+        end: time.saturating_add(window),
+    };
+    let sql = render(DEVICE_BLOCKED_SQL, &[("device", Param::Address(device))]);
+    let rows = client.search(&sql, range, MAX_BLOCKED_ROWS).await?;
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for row in rows.parse::<Blocked>()? {
+        let field = |key| cef::field(&row.message, key);
+        // A name that looks like a field makes the source unclear.
+        if field("UNIFIsrcClientIp").and_then(|text| text.parse().ok()) != Some(device) {
+            continue;
+        }
+        let text = one_line(&format!(
+            "dst={} port={} proto={}",
+            field("UNIFIdstDeviceIp").unwrap_or("unknown"),
+            field("dpt").unwrap_or("none"),
+            field("proto").unwrap_or("unknown"),
+        ));
+        *counts.entry(text).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+    let kinds = counts.len();
+    let mut lines: Vec<String> = counts
+        .into_iter()
+        .take(MAX_BLOCKED_LINES)
+        .map(|(text, times)| format!("blocked src={device} {text} times={times}"))
+        .collect();
+    if kinds > lines.len() {
+        let more = kinds - lines.len();
+        lines.push(format!("blocked src={device} and {more} other targets"));
+    }
+    Ok(lines)
 }
 
 /// A time compared with the match, because the model is bad at timestamps.

@@ -37,7 +37,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 | Check | What it finds |
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
-| `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, its IPS alerts, and which devices contacted the same target in the last 7 days. |
+| `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. |
 | `pihole_bypass` | Devices that send DNS to the internet on port 53 or 853 without using an allowed resolver. It only sees traffic that a UniFi firewall rule logs. |
 
 The queries are in `crates/sentry-detect/sql`. The same activity is reported at most once every 24 hours.
@@ -54,7 +54,7 @@ LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 
 ## Sigma rules
 
-`sentry-cli rules` keeps [Sigma](https://github.com/SigmaHQ/sigma) rules running in OpenObserve. Once a week it downloads the current rules, turns those that fit the logs into SQL, tries them on the last 7 days of logs and installs the ones that pass. OpenObserve then runs each rule every 15 minutes and writes the matches to the `sigma_alerts` stream.
+`sentry-cli rules` keeps [Sigma](https://github.com/SigmaHQ/sigma) rules running in OpenObserve. Once a week it downloads the current rules, turns those that fit the logs into SQL, tries them on the last 7 days of logs and installs the ones that pass. OpenObserve then runs most rules every 15 minutes and writes the matches to the `sigma_alerts` stream.
 
 The rules are scheduled pipelines, because an OpenObserve alert cannot write to a stream on a private address by default. They have names that start with `log_sentry_sigma_`, and log-sentry leaves all other pipelines alone.
 
@@ -73,6 +73,8 @@ docker compose --profile rules up -d rules
 Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`. It sends no log data there.
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
+- **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
+- **Blocked connections:** UniFi stores these as text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
 - **Held back:** a rule that OpenObserve rejects, and a medium rule that matched more than 5 devices in the last 7 days.
 - **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.
 - **Turned off in OpenObserve:** a pipeline that you turn off there stays off.

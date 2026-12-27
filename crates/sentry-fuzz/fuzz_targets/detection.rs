@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ALLOWED: &str = "192.0.2.53";
-const QUERIES: [&str; 9] = [
+const QUERIES: [&str; 10] = [
     include_str!("../../sentry-detect/sql/ips_alerts.sql"),
     include_str!("../../sentry-detect/sql/device_addresses.sql"),
     include_str!("../../sentry-detect/sql/device_dns.sql"),
@@ -30,6 +30,7 @@ const QUERIES: [&str; 9] = [
     include_str!("../../sentry-detect/sql/target_dns.sql"),
     include_str!("../../sentry-detect/sql/target_firewall.sql"),
     include_str!("../../sentry-detect/sql/device_firewall.sql"),
+    include_str!("../../sentry-detect/sql/device_blocked.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -392,6 +393,7 @@ fuzz_target!(|input: Input| {
             Some(4) => input.lines.reply(),
             Some(5) => input.matches.reply(),
             Some(6..=8) => input.seen.reply(),
+            Some(9) => input.lines.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());
