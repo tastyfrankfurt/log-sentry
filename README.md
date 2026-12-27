@@ -261,6 +261,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_RULES_USER` | none, needed by `rules` |
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
+| `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
 | `LOG_SENTRY_REASONING` | `false` |
 | `LOG_SENTRY_CONTEXT` | `context` |
 | `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |

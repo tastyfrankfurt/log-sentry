@@ -1821,7 +1821,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentry-alert"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "rumqttc",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-detect"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "secrecy",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-rules"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "reqwest",
@@ -1927,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-triage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "sentry-core",
