@@ -222,6 +222,7 @@ fn payload(alert: &Alert) -> Value {
         "severity": alert.severity,
         "confidence": alert.confidence,
         "explanation": plain(&alert.explanation),
+        "rule": alert.rule.as_deref().map(plain),
     })
 }
 

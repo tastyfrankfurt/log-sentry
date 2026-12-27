@@ -168,6 +168,7 @@ impl Detector for RowDetector {
                     device: None,
                     last_seen: row["time"].as_i64().unwrap(),
                     lines: vec![],
+                    ..Case::default()
                 })
                 .collect())
         })

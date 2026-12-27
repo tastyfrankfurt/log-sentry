@@ -94,6 +94,12 @@ fn about(detector: &str) -> &'static str {
              internet and not through the network's own DNS filter. The log lines are from the \
              firewall."
         }
+        "sigma_match" => {
+            "A published Sigma rule matched something that a device did. The first log line \
+             describes the rule. The lines that start with \"match\" are what it matched. The \
+             other lines show what the same device did around that time, and whether other \
+             devices contacted the same target in the last 7 days."
+        }
         _ => "A detector found unusual activity.",
     }
 }

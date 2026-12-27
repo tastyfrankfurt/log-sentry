@@ -79,6 +79,7 @@ impl PiholeBypass {
                     .into_iter()
                     .map(|line| one_line(&line.message))
                     .collect(),
+                ..Case::default()
             });
         }
         Ok(cases)

@@ -37,6 +37,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 | Check | What it finds |
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
+| `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, its IPS alerts, and which devices contacted the same target in the last 7 days. |
 | `pihole_bypass` | Devices that send DNS to the internet on port 53 or 853 without using an allowed resolver. It only sees traffic that a UniFi firewall rule logs. |
 
 The queries are in `crates/sentry-detect/sql`. The same activity is reported at most once every 24 hours.
@@ -88,6 +89,15 @@ Run the other commands in the running container, for example `docker compose exe
 
 The rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
 
+### Review of the matches
+
+`sentry-cli run` reads `sigma_alerts` once an hour, half an hour behind, because OpenObserve stores a match some time after it happens. No setting is needed, and it does nothing until a rule has matched.
+
+- **One case** covers one rule, one device and one domain or address. It is not reported again for 24 hours.
+- **The most serious rules go first.** One review handles at most 30 cases, and the rest wait for the next one.
+- **More logs:** if the model answers `insufficient_evidence`, log-sentry searches 2 hours on either side instead of 10 minutes and asks once more. The model cannot choose what is searched.
+- **Benign matches stay on record** in `sigma_alerts` and `llm_triage`.
+
 ## Triage
 
 The model gets one case at a time and answers with a verdict (`benign`, `suspicious`, `malicious` or `insufficient_evidence`), a severity, a confidence, evidence, an explanation and next checks.
@@ -108,6 +118,7 @@ The `context` folder holds rules and facts about your network. The model gets on
 |---|---|
 | `context/*.md` | Every case |
 | `context/ips_alert/*.md` | Alerts from the intrusion detection system |
+| `context/sigma_match/*.md` | Matches of Sigma rules |
 | `context/pihole_bypass/*.md` | Devices that bypass the DNS filter |
 | `context/devices/192.168.1.5.md` | Cases about the device with that address |
 
@@ -260,7 +271,7 @@ cargo test -p sentry-detect --test detectors -- --ignored
 | Target | What it checks |
 |---|---|
 | `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
-| `detection` | Both checks and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
+| `detection` | Every check and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
 | `model_server` | The model client copes with any answer from the model server. |
 | `sigma_rule` | Text in a downloaded Sigma rule never leaves its quotes in the SQL. |
 
