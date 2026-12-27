@@ -58,7 +58,7 @@ pub async fn triage(
     detector: &str,
     log_lines: &[String],
 ) -> Triage {
-    let case = prompt::build(detector, log_lines);
+    let case = prompt::build_prompt(detector, log_lines);
     let mut text = case.text.clone();
     let mut attempts = 1;
     loop {
