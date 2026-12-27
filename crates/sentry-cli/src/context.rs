@@ -13,6 +13,8 @@ use tracing::warn;
 /// model's context.
 const MAX_RULES: usize = 3000;
 const MAX_DEVICE: usize = 1000;
+/// Keeps each file short and about one subject.
+const MAX_LINES: usize = 150;
 
 /// Folders with rules for one detector. They have the detector's name.
 const DETECTORS: [&str; 2] = ["ips_alert", "pihole_bypass"];
@@ -142,7 +144,14 @@ fn read_text(path: &Path) -> anyhow::Result<String> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("cannot read {}", path.display()))?
         .replace("\r\n", "\n");
-    Ok(text.trim_start_matches('\u{feff}').trim().to_owned())
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let lines = text.lines().count();
+    ensure!(
+        lines <= MAX_LINES,
+        "{} has {lines} lines, and the limit is {MAX_LINES}",
+        path.display()
+    );
+    Ok(text.to_owned())
 }
 
 fn check_size(what: &str, text: &str, limit: usize) -> anyhow::Result<()> {
@@ -207,6 +216,12 @@ mod tests {
             assert!(read(files).is_err(), "{files:?}");
         }
         assert!(Context::read(Path::new("no-such-folder")).is_err());
+    }
+
+    #[test]
+    fn a_file_can_have_150_lines() {
+        assert!(read(&[("a.md", &"- a\n".repeat(150))]).is_ok());
+        assert!(read(&[("a.md", &"- a\n".repeat(151))]).is_err());
     }
 
     #[test]

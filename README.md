@@ -78,7 +78,7 @@ Files in a folder are joined in the order of their names. `run` reads them again
 
 The repository is public, so keep private details in `context/devices` or in a file whose name ends in `.local.md`. Git and the Docker image leave these out.
 
-- **Limits:** the shared rules and those of one detector can have 3000 characters together, and the notes about a device 1000.
+- **Limits:** a file can have 150 lines. The shared rules and those of one detector can have 3000 characters together, and the notes about a device 1000.
 - **Mistakes are errors:** log-sentry does not triage while a folder has an unknown name or the shared rules are missing.
 - **Fixed rules:** the rules about untrusted log text and the format of the answer are in the code, so an edit cannot remove them.
 
