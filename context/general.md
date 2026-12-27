@@ -1,0 +1,2 @@
+- Most alerts on a home network are false alarms, so an alert on its own is not a sign of an attack.
+- Do not call a case suspicious only because it was reported or because more checks are possible.

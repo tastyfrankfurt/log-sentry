@@ -65,11 +65,24 @@ By default the server forces answers into a JSON schema, which is faster but sto
 
 ### Tune the verdicts
 
-[CONTEXT.md](CONTEXT.md) holds the rules that the model gets with every case. Edit it to explain what is normal on your network. `run` reads it again before it triages new cases, so there is no need to rebuild or restart. It can have up to 4000 characters.
+The `context` folder holds rules and facts about your network. The model gets only the files that apply to a case:
 
-The rules about untrusted log text and the format of the answer are in the code, so an edit cannot remove them. Run `sentry-cli eval` after a change to see its effect.
+| Files | Used for |
+|---|---|
+| `context/*.md` | Every case |
+| `context/ips_alert/*.md` | Alerts from the intrusion detection system |
+| `context/pihole_bypass/*.md` | Devices that bypass the DNS filter |
+| `context/devices/192.168.1.5.md` | Cases about the device with that address |
 
-This file is public if your repository is. To add private details, such as device names, copy it to `CONTEXT.local.md`, which Git ignores, and set `LOG_SENTRY_CONTEXT=./CONTEXT.local.md`.
+Files in a folder are joined in the order of their names. `run` reads them again before it triages new cases, so there is no need to rebuild or restart.
+
+The repository is public, so keep private details in `context/devices` or in a file whose name ends in `.local.md`. Git and the Docker image leave these out.
+
+- **Limits:** the shared rules and those of one detector can have 3000 characters together, and the notes about a device 1000.
+- **Mistakes are errors:** log-sentry does not triage while a folder has an unknown name or the shared rules are missing.
+- **Fixed rules:** the rules about untrusted log text and the format of the answer are in the code, so an edit cannot remove them.
+
+Run `sentry-cli eval` after a change to see its effect. It does not use the notes about devices.
 
 ## Alerts
 
@@ -159,7 +172,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
 | `LOG_SENTRY_REASONING` | `false` |
-| `LOG_SENTRY_CONTEXT` | `CONTEXT.md` |
+| `LOG_SENTRY_CONTEXT` | `context` |
 | `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |
 | `LOG_SENTRY_ALERT_STREAM`, `LOG_SENTRY_ALERT_FILE`, `MQTT_URL` | none, so no alerts are sent |
 | `MQTT_USER` | none |

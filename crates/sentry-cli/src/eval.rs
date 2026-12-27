@@ -88,7 +88,9 @@ pub async fn run(
     let mut total = Duration::ZERO;
     for (index, case) in cases.iter().enumerate() {
         let started = Instant::now();
-        let result = triage(client, mode, &context, &case.detector, &case.lines).await;
+        // The made-up devices in the cases have no notes.
+        let rules = context.for_case(&case.detector, None);
+        let result = triage(client, mode, &rules, &case.detector, &case.lines).await;
         let took = started.elapsed();
         total += took;
         let score = Score::new(case.threat, &result);

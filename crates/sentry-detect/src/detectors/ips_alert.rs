@@ -90,12 +90,14 @@ impl IpsAlert {
                 continue;
             }
             let mut lines = vec![one_line(&alert.message)];
-            if let Some(address) = device.address(client, alert.time).await? {
+            let address = device.address(client, alert.time).await?;
+            if let Some(address) = address {
                 lines.extend(dns_lines(client, address, alert.time).await?);
             }
             cases.push(Case {
                 detector: self.name(),
                 key,
+                device: address,
                 last_seen: alert.time,
                 lines,
             });

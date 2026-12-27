@@ -107,7 +107,7 @@ pub async fn run(
     mode: AnswerMode,
     state_dir: &Path,
 ) -> anyhow::Result<ExitCode> {
-    // Finds a problem with the file now and not at the first case.
+    // Finds a problem with the folder now and not at the first case.
     args.context.read()?;
     let logs = args.logs.client()?;
     let alerts = Alerts::new(args.alerts, &logs, state_dir)?;
@@ -201,8 +201,9 @@ impl Runner<'_> {
             let context = self.context.read()?;
             let loaded = preload(self.model, &self.digests, MODEL_WAIT, false).await?;
             for case in &scan.cases {
+                let rules = context.for_case(case.detector, case.device);
                 let result =
-                    triage(self.model, self.mode, &context, case.detector, &case.lines).await;
+                    triage(self.model, self.mode, &rules, case.detector, &case.lines).await;
                 let row = result_row(case, &result, &loaded.model.name, &loaded.model.digest)?;
                 // JSON escapes control characters, so log text cannot affect a terminal.
                 writeln!(std::io::stdout().lock(), "{row}")?;
@@ -305,6 +306,7 @@ mod tests {
         let case = Case {
             detector: "ips_alert",
             key: "k".into(),
+            device: None,
             last_seen: 5,
             lines: vec!["a".into(), "b".into()],
         };

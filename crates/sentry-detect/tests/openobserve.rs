@@ -165,6 +165,7 @@ impl Detector for RowDetector {
                 .map(|row| Case {
                     detector: self.0,
                     key: row["key"].as_str().unwrap().to_owned(),
+                    device: None,
                     last_seen: row["time"].as_i64().unwrap(),
                     lines: vec![],
                 })

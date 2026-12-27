@@ -122,6 +122,7 @@ impl Alert {
         let case = Case {
             detector: "test",
             key: "test".into(),
+            device: None,
             last_seen: now,
             lines: Vec::new(),
         };
@@ -197,6 +198,7 @@ mod tests {
         let case = Case {
             detector: "ips_alert",
             key: "1\n2".into(),
+            device: None,
             last_seen: 5,
             lines: vec![],
         };

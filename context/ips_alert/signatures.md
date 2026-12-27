@@ -1,0 +1,2 @@
+- The signature name shows what kind of rule matched. INFO, GAMES, POLICY and plain protocol events describe ordinary activity, so they are benign unless another log line shows something harmful. MALWARE, TROJAN, EXPLOIT, CnC, COINMINER and outbound SCAN describe attacks.
+- Connections from the internet that were blocked are everyday background noise.

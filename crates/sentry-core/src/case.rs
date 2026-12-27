@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use serde::Serialize;
 
 /// A span of time in Unix microseconds. The end is not included.
@@ -14,6 +16,9 @@ pub struct Case {
     pub detector: &'static str,
     /// Identifies the same activity when it is seen again.
     pub key: String,
+    /// The device on the home network that the case is about, if the detector
+    /// could tell for sure.
+    pub device: Option<IpAddr>,
     /// When the activity was last seen, in Unix microseconds.
     pub last_seen: i64,
     /// The log rows behind the case. This text comes from the network, so it

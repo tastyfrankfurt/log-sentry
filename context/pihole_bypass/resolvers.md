@@ -1,0 +1,2 @@
+- Many phones, televisions and browsers use a well-known public resolver, such as 1.1.1.1, 8.8.8.8 or 9.9.9.9, by default. That is benign with low severity.
+- DNS sent to an address that is not a well-known public resolver is suspicious, above all if there are many such addresses or if the packets are large (LEN over 150), which can mean a DNS tunnel.

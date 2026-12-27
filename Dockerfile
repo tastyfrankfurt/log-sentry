@@ -9,7 +9,7 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build /src/target/release/sentry-cli /sentry-cli
 COPY --from=build --chown=65532:65532 /state /state
 COPY --from=build --chown=65532:65532 /alerts /alerts
-COPY CONTEXT.md /CONTEXT.md
-ENV LOG_SENTRY_CONTEXT=/CONTEXT.md
+COPY context /context
+ENV LOG_SENTRY_CONTEXT=/context
 ENTRYPOINT ["/sentry-cli"]
 CMD ["health"]

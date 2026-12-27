@@ -38,6 +38,7 @@ fn alert(key: &str) -> Alert {
     let case = Case {
         detector: "ips_alert",
         key: key.into(),
+        device: None,
         last_seen: 5,
         lines: vec![],
     };

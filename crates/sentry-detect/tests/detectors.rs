@@ -92,6 +92,7 @@ async fn an_alert_comes_with_dns_from_ten_minutes_either_side() {
     let expected = Case {
         detector: "ips_alert",
         key: "1234 192.168.1.20".into(),
+        device: "192.168.1.20".parse().ok(),
         last_seen: time,
         lines: vec![
             message,
@@ -263,6 +264,7 @@ async fn queries_work_on_a_real_openobserve() {
     let expected = Case {
         detector: "pihole_bypass",
         key: "192.168.1.40".into(),
+        device: "192.168.1.40".parse().ok(),
         last_seen: time + MINUTE,
         lines: vec![
             "SRC=192.168.1.40 DST=9.9.9.9 DPT=853".into(),
