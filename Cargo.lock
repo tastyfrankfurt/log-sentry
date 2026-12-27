@@ -1227,6 +1227,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
+name = "secrecy"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1261,8 +1270,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "secrecy",
  "sentry-core",
+ "sentry-detect",
  "sentry-triage",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1272,9 +1284,29 @@ dependencies = [
 name = "sentry-core"
 version = "0.1.0"
 dependencies = [
+ "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sentry-detect"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "secrecy",
+ "sentry-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]

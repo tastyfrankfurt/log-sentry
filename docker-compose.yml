@@ -37,6 +37,31 @@ services:
       timeout: 30s
       start_period: 30m
 
+  # Scans OpenObserve and prints each case. Settings are in the README.
+  detect:
+    profiles: ["detect"]
+    build: .
+    image: log-sentry:local
+    restart: unless-stopped
+    command: ["run"]
+    environment:
+      LOG_SENTRY_STATE_DIR: /state
+      OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      OPENOBSERVE_USER: ${OPENOBSERVE_USER:-}
+      OPENOBSERVE_PASSWORD_FILE: /run/secrets/openobserve_password
+      LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
+    secrets: [openobserve_password]
+    volumes:
+      - state:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+secrets:
+  openobserve_password:
+    file: ./secrets/openobserve_password
+
 volumes:
   # External, so "docker compose down -v" cannot delete the downloaded model.
   # Create it once with: docker volume create log-sentry_ollama

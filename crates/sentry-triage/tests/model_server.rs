@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use sentry_core::{DigestCheck, DigestStore, ModelConfig};
+use sentry_core::{
+    DigestCheck, DigestStore, ModelConfig,
+    http::{HttpError, RetryPolicy},
+};
 use sentry_triage::{
     ClientError, ClientOptions, ModelClient, PreloadError, check_health, preload, watch,
 };
@@ -44,9 +47,11 @@ fn client(url: &str) -> ModelClient {
         request_timeout: Duration::from_millis(500),
         load_timeout: Duration::from_millis(500),
         pull_timeout: Duration::from_secs(2),
-        attempts: 3,
-        backoff_start: Duration::from_millis(5),
-        backoff_max: Duration::from_millis(20),
+        retry: RetryPolicy {
+            attempts: 3,
+            backoff_start: Duration::from_millis(5),
+            backoff_max: Duration::from_millis(20),
+        },
         ..ClientOptions::default()
     };
     ModelClient::new(&config, options).unwrap()
@@ -226,7 +231,7 @@ async fn times_out_when_the_server_hangs() {
         .mount(&s.server)
         .await;
     match s.client.loaded().await {
-        Err(ClientError::Transport(error)) => assert!(error.is_timeout()),
+        Err(ClientError::Http(HttpError::Transport(error))) => assert!(error.is_timeout()),
         other => unreachable!("expected a timeout, got {other:?}"),
     }
 }

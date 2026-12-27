@@ -2,7 +2,7 @@
 
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
-**Status:** phase 1 of 3. log-sentry can download the model, load it, keep it loaded and report on it. Detection (`run`), triage and `eval` come in later phases.
+**Status:** phase 2 of 3. log-sentry keeps the model loaded and finds suspicious activity in OpenObserve. Triage by the model and `eval` come in phase 3.
 
 ## Model server
 
@@ -30,6 +30,27 @@ LOG_SENTRY_SERVER_URL=http://host.docker.internal:11434 docker compose up -d --b
 
 Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set `OLLAMA_PORT` to another one.
 
+## Detection
+
+`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes and prints each case as a line of JSON.
+
+| Check | What it finds |
+|---|---|
+| `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
+| `pihole_bypass` | Devices that send DNS to the internet on port 53 or 853 without using an allowed resolver. It only sees traffic that a UniFi firewall rule logs. |
+
+The queries are in `crates/sentry-detect/sql`. The same activity is reported at most once every 24 hours.
+
+To run it with Docker, put the OpenObserve password in `secrets/openobserve_password`, put these settings in `.env`, and start it with `docker compose --profile detect up -d --build detect`:
+
+```sh
+OPENOBSERVE_URL=http://openobserve.example:5080
+OPENOBSERVE_USER=reader@example.com
+LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
+```
+
+`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. Use an OpenObserve account with read-only access if your version offers one. Git ignores `.env` and `secrets`.
+
 ## Commands
 
 | Command | What it does |
@@ -38,6 +59,8 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 | `sentry-cli preload --watch` | Does the same, then checks every 30 seconds and loads the model again if it is gone, for example after a server restart. The container runs this. |
 | `sentry-cli preload --accept-digest` | Trusts the model's current digest after it has changed. |
 | `sentry-cli health` | Reports the memory used, the share in VRAM, the context size and the digest. Exits with 0 only if the model is loaded. |
+| `sentry-cli run` | Scans OpenObserve on a schedule. |
+| `sentry-cli run --once` | Scans once. Exits with 0 only if every check worked. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
 
@@ -48,6 +71,10 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `LOG_SENTRY_SERVER_URL` | `http://127.0.0.1:11434` |
 | `LOG_SENTRY_MODEL` | `hf.co/fdtn-ai/Foundation-Sec-8B-Reasoning-Q8_0-GGUF:Q8_0` |
 | `LOG_SENTRY_STATE_DIR` | `state` (`/state` in the container) |
+| `OPENOBSERVE_URL`, `OPENOBSERVE_USER` | none, needed by `run` |
+| `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` |
+| `OPENOBSERVE_ORG` | `default` |
+| `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
 | `RUST_LOG` | `info` |
 
 The context size is fixed at 8192 tokens, because changing it makes the server reload the model.
@@ -60,4 +87,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo audit
 cargo deny check
+```
+
+One test runs the SQL on a real OpenObserve. It writes made-up logs, so only use a throwaway instance. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run:
+
+```sh
+cargo test -p sentry-detect --test detectors -- --ignored
 ```
