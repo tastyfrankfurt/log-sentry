@@ -151,7 +151,22 @@ fn read_text(path: &Path) -> anyhow::Result<String> {
         "{} has {lines} lines, and the limit is {MAX_LINES}",
         path.display()
     );
-    Ok(text.to_owned())
+    let text = without_comments(text)
+        .with_context(|| format!("{} has a comment with no end", path.display()))?;
+    Ok(text.trim().to_owned())
+}
+
+/// Removes `<!-- comments -->`, which say where a rule comes from. The model does
+/// not need them. Returns nothing if a comment does not end.
+fn without_comments(text: &str) -> Option<String> {
+    let mut rest = text;
+    let mut kept = String::new();
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        kept.push_str(before);
+        rest = comment.split_once("-->")?.1;
+    }
+    kept.push_str(rest);
+    Some(kept)
 }
 
 fn check_size(what: &str, text: &str, limit: usize) -> anyhow::Result<()> {
@@ -216,6 +231,15 @@ mod tests {
             assert!(read(files).is_err(), "{files:?}");
         }
         assert!(Context::read(Path::new("no-such-folder")).is_err());
+    }
+
+    #[test]
+    fn the_model_does_not_get_comments() {
+        let rules = "<!-- from\nsomewhere -->\n- a<!-- b -->\n- c";
+        let context = read(&[("a.md", rules)]).unwrap();
+        assert_eq!(context.for_case("other", None), "- a\n- c");
+        assert!(read(&[("a.md", "- a\n<!-- no end")]).is_err());
+        assert!(read(&[("a.md", "<!-- only a comment -->")]).is_err());
     }
 
     #[test]

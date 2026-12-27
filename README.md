@@ -76,6 +76,8 @@ The `context` folder holds rules and facts about your network. The model gets on
 
 Files in a folder are joined in the order of their names. `run` reads them again before it triages new cases, so there is no need to rebuild or restart.
 
+Base rules on [Sigma](https://github.com/SigmaHQ/sigma) where it has a rule that fits the logs. Name each rule, its ID and its authors in an HTML comment at the top of the file, as [dns.md](context/ips_alert/dns.md) does. Its licence requires that, and the model does not get the comments.
+
 The repository is public, so keep private details in `context/devices` or in a file whose name ends in `.local.md`. Git and the Docker image leave these out.
 
 - **Limits:** a file can have 150 lines. The shared rules and those of one detector can have 3000 characters together, and the notes about a device 1000.
