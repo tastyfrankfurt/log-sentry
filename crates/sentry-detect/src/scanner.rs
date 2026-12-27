@@ -11,6 +11,9 @@ const FILE_NAME: &str = "detection.json";
 pub type DetectorFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<Case>, SearchError>> + Send + 'a>>;
 
+pub type LinesFuture<'a> = Pin<Box<dyn Future<Output = Result<(), SearchError>> + Send + 'a>>;
+pub type WidenFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, SearchError>> + Send + 'a>>;
+
 /// One check that looks for suspicious activity.
 pub trait Detector: Send + Sync {
     /// A fixed name, also used to store this detector's progress.
@@ -18,6 +21,29 @@ pub trait Detector: Send + Sync {
 
     /// Finds cases whose activity falls inside `range`.
     fn detect<'a>(&'a self, client: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a>;
+
+    /// The least time between two searches.
+    fn interval(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    /// The most cases to hand over in one scan. The rest wait for the next
+    /// one, so `detect` has to put the most serious cases first.
+    fn max_cases(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Adds related log lines to a case. This is only called for cases that
+    /// are not repeats.
+    fn enrich<'a>(&'a self, _: &'a OpenObserveClient, _: &'a mut Case) -> LinesFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Swaps the related lines for a wider search, if the first ones were not
+    /// enough for a verdict. Returns whether there was anything to add.
+    fn widen<'a>(&'a self, _: &'a OpenObserveClient, _: &'a mut Case) -> WidenFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +74,10 @@ impl Default for ScanOptions {
 struct Progress {
     /// End of the last finished scan.
     scanned_to: Option<i64>,
+    /// When the last scan ran. This is later than `scanned_to` if cases are
+    /// waiting.
+    #[serde(default)]
+    searched_at: Option<i64>,
     /// When the activity behind each reported key was last seen.
     reported: BTreeMap<String, i64>,
 }
@@ -105,7 +135,7 @@ impl Scanner {
 
         for detector in &self.detectors {
             let name = detector.name();
-            let progress = next.entry(name.to_owned()).or_default();
+            let mut progress = next.get(name).cloned().unwrap_or_default();
             let oldest = end.saturating_sub(micros(self.options.max_lookback));
             let start = match progress.scanned_to {
                 None => end.saturating_sub(micros(self.options.first_lookback)),
@@ -118,32 +148,20 @@ impl Scanner {
                 }
                 Some(scanned_to) => scanned_to,
             };
-            if start >= end {
+            let too_soon = progress.searched_at.is_some_and(|last| {
+                last <= end && end.saturating_sub(last) < micros(detector.interval())
+            });
+            if start >= end || too_soon {
                 continue;
             }
 
-            match detector
-                .detect(&self.client, TimeRange { start, end })
-                .await
-            {
+            let range = TimeRange { start, end };
+            match self.search(detector.as_ref(), range, &mut progress).await {
                 Ok(found) => {
-                    let quiet = micros(self.options.repeat_after);
-                    for case in found {
-                        let repeated = progress
-                            .reported
-                            .get(&case.key)
-                            .is_some_and(|seen| case.last_seen.saturating_sub(*seen) < quiet);
-                        if repeated {
-                            debug!(detector = name, "dropping a repeated case");
-                            continue;
-                        }
-                        progress.reported.insert(case.key.clone(), case.last_seen);
-                        cases.push(case);
-                    }
-                    let expired = end.saturating_sub(quiet);
-                    progress.reported.retain(|_, seen| *seen > expired);
-                    progress.scanned_to = Some(end);
+                    cases.extend(found);
+                    next.insert(name.to_owned(), progress);
                 }
+                // Its progress is not kept, so this range is searched again.
                 Err(error) => failures.push(Failure {
                     detector: name,
                     error,
@@ -155,6 +173,61 @@ impl Scanner {
             failures,
             next,
         })
+    }
+
+    /// Runs one detector and moves its progress forward.
+    async fn search(
+        &self,
+        detector: &dyn Detector,
+        range: TimeRange,
+        progress: &mut Progress,
+    ) -> Result<Vec<Case>, SearchError> {
+        let name = detector.name();
+        let quiet = micros(self.options.repeat_after);
+        let mut cases = Vec::new();
+        let mut waiting = 0_usize;
+        for mut case in detector.detect(&self.client, range).await? {
+            let repeated = progress
+                .reported
+                .get(&case.key)
+                .is_some_and(|seen| case.last_seen.saturating_sub(*seen) < quiet);
+            if repeated {
+                debug!(detector = name, "dropping a repeated case");
+                continue;
+            }
+            if cases.len() >= detector.max_cases() {
+                waiting += 1;
+                continue;
+            }
+            detector.enrich(&self.client, &mut case).await?;
+            progress.reported.insert(case.key.clone(), case.last_seen);
+            cases.push(case);
+        }
+        let expired = range.end.saturating_sub(quiet);
+        progress.reported.retain(|_, seen| *seen > expired);
+        progress.searched_at = Some(range.end);
+        // The next scan finds the waiting cases again. It leaves out the ones
+        // from this scan, because they are repeats by then.
+        progress.scanned_to = Some(if waiting == 0 { range.end } else { range.start });
+        if waiting > 0 {
+            warn!(
+                detector = name,
+                waiting, "too many cases, the rest wait for the next scan"
+            );
+        }
+        Ok(cases)
+    }
+
+    /// Looks for more log lines about a case. Returns whether there were any.
+    pub async fn widen(&self, case: &mut Case) -> Result<bool, SearchError> {
+        match self
+            .detectors
+            .iter()
+            .find(|detector| detector.name() == case.detector)
+        {
+            Some(detector) => detector.widen(&self.client, case).await,
+            None => Ok(false),
+        }
     }
 
     /// Saves progress, so the scan's cases are not reported again.

@@ -10,7 +10,7 @@ pub struct TimeRange {
 }
 
 /// Something suspicious that a detector found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Case {
     /// Name of the detector that found it.
     pub detector: &'static str,
@@ -24,4 +24,20 @@ pub struct Case {
     /// The log rows behind the case. This text comes from the network, so it
     /// must never be trusted.
     pub lines: Vec<String>,
+    /// What the device contacted, if the detector looks for that. This is text
+    /// from the logs too.
+    pub target: Option<String>,
+    /// The published rule that found it, if there is one.
+    pub rule: Option<RuleInfo>,
+}
+
+/// Where a published detection rule comes from. The licence of the Sigma rules
+/// requires that a result names the rule and its authors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleInfo {
+    pub id: String,
+    pub title: String,
+    pub level: String,
+    pub author: String,
+    pub url: String,
 }

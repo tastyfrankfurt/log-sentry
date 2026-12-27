@@ -26,6 +26,12 @@ pub enum SearchError {
 }
 
 impl SearchError {
+    /// Whether the search failed because nothing was ever stored there.
+    pub(crate) fn is_missing_stream(&self) -> bool {
+        matches!(self, Self::Http(HttpError::Status { message, .. })
+            if message.starts_with("Search stream not found"))
+    }
+
     fn is_retryable(&self) -> bool {
         match self {
             Self::Http(error) => error.is_retryable(),

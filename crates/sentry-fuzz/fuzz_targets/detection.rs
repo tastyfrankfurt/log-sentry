@@ -1,4 +1,4 @@
-//! Both detectors and the scanner, on log rows that an attacker could shape.
+//! Every detector and the scanner, on log rows that an attacker could shape.
 //!
 //! OpenObserve is the fake server, so this covers its answers, the queries
 //! built from log text, the cases, and the state that is kept between scans.
@@ -13,19 +13,23 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use sentry_detect::{
     Credentials, Detector, IpsAlert, MAX_CASE_LINES, OpenObserveClient, OpenObserveConfig,
-    OpenObserveOptions, PiholeBypass, ScanOptions, Scanner,
+    OpenObserveOptions, PiholeBypass, ScanOptions, Scanner, SigmaMatch,
 };
 use sentry_fuzz::{Harness, RETRY, Reply, Request, Status, TIMEOUT};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ALLOWED: &str = "192.0.2.53";
-const QUERIES: [&str; 5] = [
+const QUERIES: [&str; 9] = [
     include_str!("../../sentry-detect/sql/ips_alerts.sql"),
     include_str!("../../sentry-detect/sql/device_addresses.sql"),
     include_str!("../../sentry-detect/sql/device_dns.sql"),
     include_str!("../../sentry-detect/sql/bypass_devices.sql"),
     include_str!("../../sentry-detect/sql/bypass_lines.sql"),
+    include_str!("../../sentry-detect/sql/sigma_matches.sql"),
+    include_str!("../../sentry-detect/sql/target_dns.sql"),
+    include_str!("../../sentry-detect/sql/target_firewall.sql"),
+    include_str!("../../sentry-detect/sql/device_firewall.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -38,6 +42,8 @@ struct Input {
     dns: Answer<Dns>,
     devices: Answer<Device>,
     lines: Answer<Text>,
+    matches: Answer<Match>,
+    seen: Answer<Seen>,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -95,6 +101,32 @@ struct Dns {
 struct Device {
     src_ip: Field,
     last_seen: i64,
+}
+
+#[derive(Debug, Arbitrary)]
+struct Match {
+    rule: u8,
+    device: Option<Field>,
+    target: Option<Target>,
+    text: String,
+    matches: u64,
+    last_seen: i64,
+}
+
+/// What a device contacted, which is mostly up to whoever controls the device.
+#[derive(Debug, Arbitrary)]
+enum Target {
+    Name(u8, u8),
+    Quoted(String),
+    Field(Field),
+}
+
+#[derive(Debug, Arbitrary)]
+struct Seen {
+    device: Option<Field>,
+    port: Option<u16>,
+    times: u64,
+    first_seen: i64,
 }
 
 /// A value that the detectors parse. Random text is hardly ever a valid address,
@@ -195,6 +227,42 @@ impl Row for Device {
     }
 }
 
+impl Row for Match {
+    fn json(&self) -> Value {
+        let target = self.target.as_ref().map(|target| match target {
+            Target::Name(host, domain) => format!("h{host}.d{domain}.example"),
+            Target::Quoted(text) => format!("a.example' OR {text}"),
+            Target::Field(field) => field.text(),
+        });
+        json!({
+            "rule_id": self.rule.to_string(),
+            "device": self.device.as_ref().map(Field::text),
+            "target": target,
+            "detail": self.text,
+            "title": self.text,
+            "level": self.text,
+            "author": self.text,
+            "about": self.text,
+            "url": self.text,
+            "source_stream": self.text,
+            "matches": self.matches,
+            "last_seen": self.last_seen,
+        })
+    }
+}
+
+impl Row for Seen {
+    fn json(&self) -> Value {
+        json!({
+            "device": self.device.as_ref().map(Field::text),
+            "dst_ip": self.device.as_ref().map(Field::text),
+            "dst_port": self.port,
+            "times": self.times,
+            "first_seen": self.first_seen,
+        })
+    }
+}
+
 /// Which of the `QUERIES` this is.
 ///
 /// Log text must not be able to change a query, so apart from the filled in
@@ -242,7 +310,11 @@ fn is_safe(name: &str, value: &str) -> bool {
         .and_then(|value| value.strip_suffix('\''));
     match name {
         "alert_time" => value.parse::<i64>().is_ok(),
-        "device" => quoted.is_some_and(|text| text.parse::<IpAddr>().is_ok()),
+        "domain" => quoted.is_some_and(|text| {
+            text.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        }),
+        "device" | "address" => quoted.is_some_and(|text| text.parse::<IpAddr>().is_ok()),
         "allowed" => quoted == Some(ALLOWED),
         "mac" => quoted.is_some_and(|text| {
             text.len() == 17 && text.bytes().all(|b| b == b':' || b.is_ascii_hexdigit())
@@ -297,6 +369,7 @@ fuzz_target!(|input: Input| {
         Box::new(PiholeBypass::new(vec![
             ALLOWED.parse().expect("an address"),
         ])),
+        Box::new(SigmaMatch),
     ];
     let scanner = Scanner::new(
         setup.client.clone(),
@@ -307,6 +380,7 @@ fuzz_target!(|input: Input| {
 
     let unexpected = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&unexpected);
+    let input = Arc::new(input);
     let answer = move |request: &Request| {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
         let sql = body["query"]["sql"].as_str().unwrap_or_default();
@@ -316,6 +390,8 @@ fuzz_target!(|input: Input| {
             Some(2) => input.dns.reply(),
             Some(3) => input.devices.reply(),
             Some(4) => input.lines.reply(),
+            Some(5) => input.matches.reply(),
+            Some(6..=8) => input.seen.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());
@@ -327,10 +403,10 @@ fuzz_target!(|input: Input| {
         }
     };
 
-    let scan = setup.harness.run(answer, scanner.scan(now));
-    let unexpected = unexpected.lock().expect("not poisoned").take();
-    assert_eq!(unexpected, None, "log text changed a query");
-    let Ok(scan) = scan else {
+    let scan = setup.harness.run(answer.clone(), scanner.scan(now));
+    let changed = || unexpected.lock().expect("not poisoned").take();
+    assert_eq!(changed(), None, "log text changed a query");
+    let Ok(mut scan) = scan else {
         return;
     };
     for case in &scan.cases {
@@ -342,5 +418,11 @@ fuzz_target!(|input: Input| {
         }
         serde_json::to_string(case).expect("a case can be printed");
     }
+    if let Some(case) = scan.cases.last_mut() {
+        // Searches again. The answers are the same, so only problems matter.
+        let _ = setup.harness.run(answer, scanner.widen(case));
+        assert!(case.lines.len() <= MAX_CASE_LINES);
+    }
+    assert_eq!(changed(), None, "log text changed a query");
     scanner.commit(&scan).expect("the state can be saved");
 });

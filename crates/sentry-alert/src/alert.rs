@@ -94,6 +94,9 @@ pub struct Alert {
     pub evidence: String,
     /// One suggestion on each line.
     pub next_checks: String,
+    /// The published rule behind the case, with its authors and address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 impl Alert {
@@ -125,6 +128,7 @@ impl Alert {
             device: None,
             last_seen: now,
             lines: Vec::new(),
+            ..Case::default()
         };
         let text = "This is a test alert from log-sentry. Nothing is wrong.";
         Self::new(&case, AlertKind::ManualReview, text, now)
@@ -144,6 +148,10 @@ impl Alert {
             explanation: clean(explanation, MAX_TEXT_CHARS),
             evidence: String::new(),
             next_checks: String::new(),
+            rule: case.rule.as_ref().map(|rule| {
+                let text = format!("{} by {}, {}", rule.title, rule.author, rule.url);
+                clean(&text, MAX_TEXT_CHARS)
+            }),
         }
     }
 }
@@ -201,6 +209,7 @@ mod tests {
             device: None,
             last_seen: 5,
             lines: vec![],
+            ..Case::default()
         };
         let alert = Alert::manual_review(&case, "a\u{1b}[2J\u{202e}b\u{2028}c\r\nd", 9);
         assert_eq!(alert.id, "ips_alert/1 2/5");

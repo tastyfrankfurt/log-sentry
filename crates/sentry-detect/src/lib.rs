@@ -11,5 +11,7 @@ pub use client::{
     Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions, Row, SearchError,
     SearchResult,
 };
-pub use detectors::{IpsAlert, MAX_CASE_LINES, PiholeBypass};
-pub use scanner::{Detector, DetectorFuture, Failure, Scan, ScanOptions, Scanner};
+pub use detectors::{IpsAlert, MAX_CASE_LINES, PiholeBypass, SigmaMatch};
+pub use scanner::{
+    Detector, DetectorFuture, Failure, LinesFuture, Scan, ScanOptions, Scanner, WidenFuture,
+};

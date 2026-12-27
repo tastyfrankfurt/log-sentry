@@ -9,10 +9,10 @@ use std::{
 use anyhow::Context;
 use clap::Args;
 use sentry_alert::Alert;
-use sentry_core::{Case, DigestStore};
+use sentry_core::{Case, DigestStore, Verdict};
 use sentry_detect::{
     Credentials, Detector, IpsAlert, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PiholeBypass, Scan, ScanOptions, Scanner,
+    PiholeBypass, Scan, ScanOptions, Scanner, SigmaMatch,
 };
 use sentry_triage::{AnswerMode, ModelClient, Triage, preload, triage};
 use serde_json::{Value, json};
@@ -117,6 +117,7 @@ pub async fn run(
     let detectors: Vec<Box<dyn Detector>> = vec![
         Box::new(IpsAlert),
         Box::new(PiholeBypass::new(args.allowed_resolvers)),
+        Box::new(SigmaMatch),
     ];
     let runner = Runner {
         scanner: Scanner::new(logs.clone(), detectors, ScanOptions::default(), state_dir),
@@ -186,7 +187,7 @@ impl Runner<'_> {
     /// Progress is only saved at the end. If something fails before that, the
     /// same cases are found again, so a case can be stored twice but not lost.
     async fn scan(&self) -> anyhow::Result<bool> {
-        let scan = self.scanner.scan(now()?).await?;
+        let mut scan = self.scanner.scan(now()?).await?;
         for failure in &scan.failures {
             error!(
                 detector = failure.detector,
@@ -200,10 +201,15 @@ impl Runner<'_> {
             // Read for each scan, so an edit works without a restart.
             let context = self.context.read()?;
             let loaded = preload(self.model, &self.digests, MODEL_WAIT, false).await?;
-            for case in &scan.cases {
+            for case in &mut scan.cases {
                 let rules = context.for_case(case.detector, case.device);
-                let result =
+                let mut result =
                     triage(self.model, self.mode, &rules, case.detector, &case.lines).await;
+                if self.needs_more(&result, case).await {
+                    result =
+                        triage(self.model, self.mode, &rules, case.detector, &case.lines).await;
+                }
+                let case = &*case;
                 let row = result_row(case, &result, &loaded.model.name, &loaded.model.digest)?;
                 // JSON escapes control characters, so log text cannot affect a terminal.
                 writeln!(std::io::stdout().lock(), "{row}")?;
@@ -224,6 +230,24 @@ impl Runner<'_> {
             "scan finished"
         );
         Ok(scan.failures.is_empty() && delivered)
+    }
+
+    /// Gives a case more log lines if the model could not decide. The model
+    /// has no say in what is searched. Without more lines, its answer stands.
+    async fn needs_more(&self, result: &Triage, case: &mut Case) -> bool {
+        let undecided = matches!(result, Triage::Assessed { assessment, .. }
+            if assessment.verdict == Verdict::InsufficientEvidence);
+        if !undecided {
+            return false;
+        }
+        self.scanner.widen(case).await.unwrap_or_else(|error| {
+            error!(
+                detector = case.detector,
+                error = &error as &dyn std::error::Error,
+                "could not get more log lines"
+            );
+            false
+        })
     }
 
     /// Saves the progress and sends the alerts. Returns whether they were sent.
@@ -261,6 +285,10 @@ fn result_row(
         "case_key": case.key,
         "last_seen": case.last_seen,
         "log_lines": case.lines.join("\n"),
+        "rule_id": case.rule.as_ref().map(|rule| &rule.id),
+        "rule": case.rule.as_ref().map(|rule| {
+            format!("{} by {}, {}", rule.title, rule.author, rule.url)
+        }),
         "model": model,
         "model_digest": model_digest,
     });
@@ -309,6 +337,7 @@ mod tests {
             device: None,
             last_seen: 5,
             lines: vec!["a".into(), "b".into()],
+            ..Case::default()
         };
         let assessed = Triage::Assessed {
             assessment: Assessment {

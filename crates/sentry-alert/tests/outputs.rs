@@ -41,6 +41,7 @@ fn alert(key: &str) -> Alert {
         device: None,
         last_seen: 5,
         lines: vec![],
+        ..Case::default()
     };
     let assessment = Assessment {
         verdict: Verdict::Malicious,

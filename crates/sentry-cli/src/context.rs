@@ -17,7 +17,7 @@ const MAX_DEVICE: usize = 1000;
 const MAX_LINES: usize = 150;
 
 /// Folders with rules for one detector. They have the detector's name.
-const DETECTORS: [&str; 2] = ["ips_alert", "pihole_bypass"];
+const DETECTORS: [&str; 3] = ["ips_alert", "pihole_bypass", "sigma_match"];
 const DEVICES: &str = "devices";
 
 #[derive(Args)]
