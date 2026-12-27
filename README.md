@@ -1,5 +1,11 @@
 # log-sentry
 
+[![CI](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/ci.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/codeql.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/codeql.yml)
+[![Fuzz](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/fuzz.yml/badge.svg)](https://github.com/tastyfrankfurt/log-sentry/actions/workflows/fuzz.yml)
+[![Release](https://img.shields.io/github/v/release/tastyfrankfurt/log-sentry?sort=semver)](https://github.com/tastyfrankfurt/log-sentry/releases)
+[![License: MIT](https://img.shields.io/github/license/tastyfrankfurt/log-sentry)](LICENSE)
+
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
 **Status:** all three phases are built: log-sentry keeps the model loaded, finds suspicious activity in OpenObserve, and has the model triage it.
@@ -315,4 +321,4 @@ cargo +nightly fuzz run --fuzz-dir crates/sentry-fuzz detection
 
 It runs until it finds a problem or you stop it. To stop after ten minutes, add `-- -max_total_time=600`. A failing input is saved in `crates/sentry-fuzz/artifacts`, which Git ignores. If it shows a way to attack log-sentry, do not post it in a public issue.
 
-CI runs every target for a minute on each pull request and for 15 minutes once a week.
+CI runs every target for a minute on each pull request and after each merge, and for 15 minutes once a week.
