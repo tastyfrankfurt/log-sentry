@@ -305,7 +305,12 @@ impl ProgressLog {
             debug!(status = %update.status, "download step");
         }
         if let (Some(total), Some(completed)) = (update.total, update.completed) {
-            let tenth = completed.saturating_mul(10).checked_div(total).unwrap_or(0);
+            // The server may claim to have more than the total.
+            let tenth = completed
+                .saturating_mul(10)
+                .checked_div(total)
+                .unwrap_or(0)
+                .min(10);
             if tenth > self.tenth {
                 self.tenth = tenth;
                 info!(percent = tenth * 10, "downloading model");
@@ -330,6 +335,18 @@ fn same_model(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_stops_at_the_total() {
+        let mut progress = ProgressLog::default();
+        progress.report(&PullProgress {
+            status: String::new(),
+            error: None,
+            total: Some(1),
+            completed: Some(u64::MAX),
+        });
+        assert_eq!(progress.tenth, 10);
+    }
 
     #[test]
     fn compares_model_names() {

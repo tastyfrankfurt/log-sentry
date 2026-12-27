@@ -1,7 +1,7 @@
 //! Finds suspicious activity in logs stored in OpenObserve.
 #![forbid(unsafe_code)]
 
-mod cef;
+pub mod cef;
 mod client;
 mod detectors;
 mod scanner;

@@ -1,0 +1,57 @@
+name: Fuzz
+
+# Short on pull requests, longer once a week. The release job does not need it.
+on:
+  pull_request:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # cargo-fuzz needs nightly. Nothing else here does.
+  RUSTUP_TOOLCHAIN: nightly-2026-12-27
+  # The ready-made cargo-fuzz picks musl by itself, which sanitizers do not support.
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-fuzz@0.13.2
+      - run: cargo fuzz build --target "$TARGET" --fuzz-dir crates/sentry-fuzz
+      # These logs are public, so a failure names the target and not the input
+      # that caused it. Run the target locally to find that.
+      - name: Run every target
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && 60 || 900 }}
+        run: |
+          fuzz() {
+            if cargo fuzz run --target "$TARGET" --fuzz-dir crates/sentry-fuzz "$1" -- \
+              -max_total_time="$SECONDS_EACH" -timeout=10 -print_final_stats=1 > "$1.log" 2>&1; then
+              echo "$1: $(grep number_of_executed_units "$1.log")"
+            else
+              echo "::error::$1 failed. Run it locally to see why: cargo +nightly fuzz run --fuzz-dir crates/sentry-fuzz $1"
+              return 1
+            fi
+          }
+          pids=()
+          for target in $(cargo fuzz list --fuzz-dir crates/sentry-fuzz); do
+            fuzz "$target" &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
