@@ -11,8 +11,13 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-# Only the fuzz targets use it, and they are never released.
-exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+exceptions = [
+    # Only the fuzz targets use it, and they are never released.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    # Both are only used to build the parser for Sigma rules.
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

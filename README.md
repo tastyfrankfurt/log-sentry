@@ -51,6 +51,43 @@ LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 
 `LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. If your version of OpenObserve has roles, use an account that can only read `unifi` and `pihole` and write `llm_triage`. Git ignores `.env` and `secrets`.
 
+## Sigma rules
+
+`sentry-cli rules` keeps [Sigma](https://github.com/SigmaHQ/sigma) rules running in OpenObserve. Once a week it downloads the current rules, turns those that fit the logs into SQL, tries them on the last 7 days of logs and installs the ones that pass. OpenObserve then runs each rule every 15 minutes and writes the matches to the `sigma_alerts` stream.
+
+The rules are scheduled pipelines, because an OpenObserve alert cannot write to a stream on a private address by default. They have names that start with `log_sentry_sigma_`, and log-sentry leaves all other pipelines alone.
+
+Put the password in `secrets/openobserve_rules_password`, add the settings to `.env`, and look at what would be installed before you start it:
+
+```sh
+OPENOBSERVE_URL=http://openobserve.example:5080
+OPENOBSERVE_RULES_USER=rules@example.com
+```
+
+```sh
+docker compose --profile rules run --rm --build rules rules update --dry-run
+docker compose --profile rules up -d rules
+```
+
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`. It sends no log data there.
+
+- **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
+- **Held back:** a rule that OpenObserve rejects, and a medium rule that matched more than 5 devices in the last 7 days.
+- **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.
+- **Turned off in OpenObserve:** a pipeline that you turn off there stays off.
+
+Run the other commands in the running container, for example `docker compose exec rules /sentry-cli rules list`:
+
+| Command | What it does |
+|---|---|
+| `rules update` | Updates now. Add `--dry-run` to only see the changes. |
+| `rules list` | Lists the installed rules and their IDs. |
+| `rules rollback` | Restores the rules from before the last change and pauses updates. |
+| `rules resume` | Lets updates continue. |
+| `rules disable <id>`, `rules enable <id>` | Turns a rule off for good, or lets the next update add it again. |
+
+The rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
+
 ## Triage
 
 The model gets one case at a time and answers with a verdict (`benign`, `suspicious`, `malicious` or `insufficient_evidence`), a severity, a confidence, evidence, an explanation and next checks.
@@ -157,6 +194,7 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli run` | Scans OpenObserve on a schedule and triages what it finds. |
 | `sentry-cli run --once` | Scans once. Exits with 0 only if every check and alert output worked. |
 | `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
+| `sentry-cli rules` | Keeps the Sigma rules in OpenObserve up to date. See [Sigma rules](#sigma-rules). |
 | `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
 | `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
 
@@ -173,6 +211,9 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` |
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
+| `OPENOBSERVE_RULES_USER` | none, needed by `rules` |
+| `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
+| `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_REASONING` | `false` |
 | `LOG_SENTRY_CONTEXT` | `context` |
 | `LOG_SENTRY_ALERT_ON` | `malicious,suspicious,manual_review` |
@@ -221,6 +262,7 @@ cargo test -p sentry-detect --test detectors -- --ignored
 | `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
 | `detection` | Both checks and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
 | `model_server` | The model client copes with any answer from the model server. |
+| `sigma_rule` | Text in a downloaded Sigma rule never leaves its quotes in the SQL. |
 
 Every target also fails on a panic, an integer overflow or a hang.
 

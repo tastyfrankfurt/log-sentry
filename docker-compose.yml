@@ -72,9 +72,34 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Keeps the Sigma rules in OpenObserve up to date. This is the only part with
+  # a sign-in that changes OpenObserve, and it never talks to the model.
+  rules:
+    profiles: ["rules"]
+    build: .
+    image: log-sentry:local
+    restart: unless-stopped
+    command: ["rules", "update", "--watch"]
+    environment:
+      LOG_SENTRY_STATE_DIR: /state
+      OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
+      OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
+    secrets: [openobserve_rules_password]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - rules:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
 secrets:
   openobserve_password:
     file: ./secrets/openobserve_password
+  openobserve_rules_password:
+    file: ./secrets/openobserve_rules_password
 
 volumes:
   # External, so "docker compose down -v" cannot delete the downloaded model.
@@ -83,6 +108,7 @@ volumes:
     name: log-sentry_ollama
     external: true
   state:
+  rules:
   # Mount this in Vector's container to collect the alert file.
   alerts:
     name: log-sentry_alerts

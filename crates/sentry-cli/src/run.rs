@@ -287,7 +287,7 @@ fn result_row(
     Ok(row)
 }
 
-fn now() -> anyhow::Result<i64> {
+pub fn now() -> anyhow::Result<i64> {
     let since_1970 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("the clock is set before 1970")?;

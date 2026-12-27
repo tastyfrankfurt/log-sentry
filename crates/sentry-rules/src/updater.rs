@@ -1,0 +1,327 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
+
+use sentry_core::{
+    StateError, StateFile, TimeRange,
+    http::{HttpError, RetryPolicy},
+};
+use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tracing::{error, info};
+
+use crate::{
+    Archive, ArchiveError, ConvertError, DownloadError, Level, Rule, Skipped, convert,
+    download::download, pipelines::Pipelines,
+};
+
+const FILE_NAME: &str = "rules.json";
+/// Earlier sets that can be restored.
+const MAX_PREVIOUS: usize = 5;
+/// The most rows to look at when a rule is tried on past logs.
+const MAX_TEST_ROWS: usize = 1000;
+
+#[derive(Debug, Error)]
+pub enum UpdateError {
+    #[error(transparent)]
+    Download(#[from] DownloadError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error(transparent)]
+    Convert(#[from] ConvertError),
+    #[error("cannot try the rules on past logs")]
+    Search(#[from] SearchError),
+    #[error("cannot change the rules in OpenObserve")]
+    Pipelines(#[from] HttpError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error("updates are paused after a rollback")]
+    Paused,
+    #[error("only {new} of {installed} rules would be left, so nothing was changed")]
+    TooFewRules { new: usize, installed: usize },
+    #[error("there is no earlier set of rules")]
+    NoPrevious,
+}
+
+/// The rules that were installed together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSet {
+    /// The commit in the Sigma repository.
+    pub commit: String,
+    pub rules: Vec<Rule>,
+}
+
+/// What is remembered between updates.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    pub installed: RuleSet,
+    /// Older sets, with the newest last.
+    pub previous: Vec<RuleSet>,
+    /// Rules that the user turned off for good.
+    pub disabled: BTreeSet<String>,
+    pub paused: bool,
+    /// When the last update finished, in Unix microseconds.
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdaterOptions {
+    /// How much of the past each rule is tried on.
+    pub test_period: Duration,
+    /// A medium rule that matches more devices than this is held back.
+    pub max_devices: usize,
+    pub retry: RetryPolicy,
+}
+
+impl Default for UpdaterOptions {
+    fn default() -> Self {
+        Self {
+            test_period: Duration::from_secs(7 * 24 * 60 * 60),
+            max_devices: 5,
+            retry: RetryPolicy::default(),
+        }
+    }
+}
+
+/// What an update did, or would do.
+#[derive(Debug)]
+pub struct Report {
+    pub commit: String,
+    pub added: Vec<Rule>,
+    pub changed: Vec<Rule>,
+    pub removed: Vec<Rule>,
+    pub unchanged: usize,
+    /// Rules that failed on the logs or matched too much, with the reason.
+    pub held_back: Vec<(Rule, String)>,
+    /// Rules for these logs that cannot be used.
+    pub skipped: Vec<Skipped>,
+}
+
+/// Keeps the Sigma rules in OpenObserve up to date.
+#[derive(Debug, Clone)]
+pub struct Updater {
+    source: String,
+    logs: OpenObserveClient,
+    pipelines: Pipelines,
+    options: UpdaterOptions,
+    file: StateFile<State>,
+}
+
+impl Updater {
+    pub fn new(
+        source: String,
+        config: &OpenObserveConfig,
+        options: UpdaterOptions,
+        state_dir: &Path,
+    ) -> Result<Self, HttpError> {
+        let search = OpenObserveOptions {
+            retry: options.retry.clone(),
+            ..OpenObserveOptions::default()
+        };
+        Ok(Self {
+            source,
+            logs: OpenObserveClient::new(config, search)?,
+            pipelines: Pipelines::new(config, options.retry.clone())?,
+            options,
+            file: StateFile::new(state_dir, FILE_NAME),
+        })
+    }
+
+    pub fn state(&self) -> Result<State, StateError> {
+        self.file.read()
+    }
+
+    /// Lets updates continue after a rollback.
+    pub fn resume(&self) -> Result<(), StateError> {
+        let mut state = self.file.read()?;
+        state.paused = false;
+        self.file.write(&state)
+    }
+
+    /// Downloads the rules, tries them on past logs and installs those that
+    /// pass. With `dry_run`, nothing is installed or saved.
+    pub async fn update(&self, now: i64, dry_run: bool) -> Result<Report, UpdateError> {
+        let mut state = self.file.read()?;
+        if state.paused && !dry_run {
+            return Err(UpdateError::Paused);
+        }
+        let archive = Archive::read(&download(&self.source, &self.options.retry).await?)?;
+        let conversion = convert(&archive)?;
+        let mut held_back = Vec::new();
+        let mut rules = Vec::new();
+        for rule in conversion.rules {
+            if state.disabled.contains(&rule.id) {
+                held_back.push((rule, "you turned it off".into()));
+            } else if let Some(reason) = self.problem(&rule, now).await? {
+                held_back.push((rule, reason));
+            } else {
+                rules.push(rule);
+            }
+        }
+        // Rules that the user turned off are gone from the installed set too.
+        let installed = state.installed.rules.len();
+        if rules.is_empty() || rules.len() * 2 < installed {
+            return Err(UpdateError::TooFewRules {
+                new: rules.len(),
+                installed,
+            });
+        }
+
+        let next = RuleSet {
+            commit: archive.commit,
+            rules,
+        };
+        let report = compare(&state.installed, &next, held_back, conversion.skipped);
+        if dry_run {
+            return Ok(report);
+        }
+        self.replace(&state.installed, &next).await?;
+        let old = std::mem::replace(&mut state.installed, next);
+        if !old.rules.is_empty() && old.rules != state.installed.rules {
+            state.previous.push(old);
+            let extra = state.previous.len().saturating_sub(MAX_PREVIOUS);
+            state.previous.drain(..extra);
+        }
+        state.updated_at = Some(now);
+        self.file.write(&state)?;
+        Ok(report)
+    }
+
+    /// Restores the set before the current one and pauses updates, because the
+    /// next one would bring the same rules back.
+    pub async fn rollback(&self) -> Result<RuleSet, UpdateError> {
+        let mut state = self.file.read()?;
+        let mut target = state.previous.pop().ok_or(UpdateError::NoPrevious)?;
+        target
+            .rules
+            .retain(|rule| !state.disabled.contains(&rule.id));
+        self.replace(&state.installed, &target).await?;
+        state.installed = target.clone();
+        state.paused = true;
+        self.file.write(&state)?;
+        Ok(target)
+    }
+
+    /// Removes a rule and keeps later updates from adding it again.
+    pub async fn disable(&self, id: &str) -> Result<(), UpdateError> {
+        let mut state = self.file.read()?;
+        let mut target = state.installed.clone();
+        target.rules.retain(|rule| rule.id != id);
+        self.replace(&state.installed, &target).await?;
+        state.installed = target;
+        state.disabled.insert(id.to_owned());
+        Ok(self.file.write(&state)?)
+    }
+
+    /// Lets the next update add the rule again. Returns whether it was off.
+    pub fn enable(&self, id: &str) -> Result<bool, StateError> {
+        let mut state = self.file.read()?;
+        let was_off = state.disabled.remove(id);
+        self.file.write(&state)?;
+        Ok(was_off)
+    }
+
+    /// Tries a rule on past logs. Returns why it cannot be used, if so.
+    async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<String>, UpdateError> {
+        #[derive(Deserialize)]
+        struct Match {
+            device: Option<String>,
+        }
+        let period = i64::try_from(self.options.test_period.as_micros()).unwrap_or(i64::MAX);
+        let range = TimeRange {
+            start: now.saturating_sub(period),
+            end: now,
+        };
+        let found = match self.logs.search(&rule.sql, range, MAX_TEST_ROWS).await {
+            Ok(found) => found,
+            // OpenObserve does not accept the search. Any other error is not
+            // about the rule, and must not remove it.
+            Err(SearchError::Http(HttpError::Status { status, message }))
+                if status == reqwest::StatusCode::BAD_REQUEST =>
+            {
+                return Ok(Some(format!("OpenObserve rejects it: {message}")));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let devices: BTreeSet<_> = found
+            .parse::<Match>()?
+            .into_iter()
+            .map(|row| row.device)
+            .collect();
+        // A serious rule is never held back for this. If it matches many
+        // devices, that may be the attack.
+        if rule.level == Level::Medium && devices.len() > self.options.max_devices {
+            return Ok(Some(format!(
+                "it matched {} devices in the past logs",
+                devices.len()
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Changes OpenObserve from one set to the other. If that fails halfway,
+    /// it tries to go back.
+    async fn replace(&self, old: &RuleSet, new: &RuleSet) -> Result<(), HttpError> {
+        let Err(cause) = self.install(new).await else {
+            return Ok(());
+        };
+        info!("could not install every rule, restoring the earlier ones");
+        if let Err(error) = self.install(old).await {
+            error!(
+                error = &error as &dyn std::error::Error,
+                "could not restore the earlier rules, the next update will try again"
+            );
+        }
+        Err(cause)
+    }
+
+    /// Makes the pipelines in OpenObserve match `set`.
+    async fn install(&self, set: &RuleSet) -> Result<(), HttpError> {
+        let mut existing = self.pipelines.list().await?;
+        for rule in &set.rules {
+            match existing.remove(&rule.id) {
+                Some(old) if old.runs(rule) => {}
+                Some(old) => self.pipelines.update(&old, rule).await?,
+                None => self.pipelines.create(rule).await?,
+            }
+        }
+        for old in existing.values() {
+            self.pipelines.delete(old).await?;
+        }
+        Ok(())
+    }
+}
+
+fn compare(
+    old: &RuleSet,
+    new: &RuleSet,
+    held_back: Vec<(Rule, String)>,
+    skipped: Vec<Skipped>,
+) -> Report {
+    let mut before: BTreeMap<&str, &Rule> = old
+        .rules
+        .iter()
+        .map(|rule| (rule.id.as_str(), rule))
+        .collect();
+    let mut report = Report {
+        commit: new.commit.clone(),
+        added: Vec::new(),
+        changed: Vec::new(),
+        removed: Vec::new(),
+        unchanged: 0,
+        held_back,
+        skipped,
+    };
+    for rule in &new.rules {
+        match before.remove(rule.id.as_str()) {
+            None => report.added.push(rule.clone()),
+            Some(old) if old == rule => report.unchanged += 1,
+            Some(_) => report.changed.push(rule.clone()),
+        }
+    }
+    report.removed = before.into_values().cloned().collect();
+    report
+}
