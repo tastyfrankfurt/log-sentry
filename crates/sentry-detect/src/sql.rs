@@ -92,6 +92,7 @@ mod tests {
             include_str!("../sql/bypass_devices.sql"),
             include_str!("../sql/bypass_lines.sql"),
             include_str!("../sql/device_addresses.sql"),
+            include_str!("../sql/device_blocked.sql"),
             include_str!("../sql/device_dns.sql"),
             include_str!("../sql/device_firewall.sql"),
             include_str!("../sql/ips_alerts.sql"),

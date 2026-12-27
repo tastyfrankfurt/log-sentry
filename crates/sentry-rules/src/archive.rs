@@ -6,7 +6,9 @@ use thiserror::Error;
 
 /// Folders with rules that are meant for alerting. Sigma advises against
 /// alerting on the ones in `rules-threat-hunting`.
-const FOLDERS: [&str; 2] = ["rules/", "rules-emerging-threats/"];
+///
+/// `unsupported/network` has the rules that count matches. Only those are used from it.
+const FOLDERS: [&str; 3] = ["rules/", "rules-emerging-threats/", "unsupported/network/"];
 /// Stops an archive that unpacks to far more than its own size. The rules
 /// unpacked to 52 MB in December 2026.
 const MAX_UNPACKED: u64 = 500 << 20;

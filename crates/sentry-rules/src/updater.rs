@@ -14,8 +14,8 @@ use thiserror::Error;
 use tracing::{error, info};
 
 use crate::{
-    Archive, ArchiveError, ConvertError, DownloadError, Level, Rule, Skipped, convert,
-    download::download, pipelines::Pipelines,
+    Archive, ArchiveError, ConvertError, CountError, DownloadError, Level, MINUTE, Rule, Skipped,
+    convert, counter::Counter, download::download, pipelines::Pipelines,
 };
 
 const FILE_NAME: &str = "rules.json";
@@ -108,6 +108,7 @@ pub struct Updater {
     pipelines: Pipelines,
     options: UpdaterOptions,
     file: StateFile<State>,
+    counter: Counter,
 }
 
 impl Updater {
@@ -127,11 +128,22 @@ impl Updater {
             pipelines: Pipelines::new(config, options.retry.clone())?,
             options,
             file: StateFile::new(state_dir, FILE_NAME),
+            counter: Counter::new(state_dir),
         })
     }
 
     pub fn state(&self) -> Result<State, StateError> {
         self.file.read()
+    }
+
+    /// Runs the installed rules that OpenObserve cannot run, and stores what
+    /// they match. This has to be called every [`crate::INTERVAL_MINUTES`].
+    pub async fn count(&self, now: i64) -> Result<usize, CountError> {
+        let state = self.file.read()?;
+        let rules = state.installed.rules.iter();
+        self.counter
+            .run(&self.logs, rules.filter(|rule| rule.counts_long()), now)
+            .await
     }
 
     /// Lets updates continue after a rollback.
@@ -230,27 +242,21 @@ impl Updater {
         struct Match {
             device: Option<String>,
         }
-        let period = i64::try_from(self.options.test_period.as_micros()).unwrap_or(i64::MAX);
-        let range = TimeRange {
-            start: now.saturating_sub(period),
-            end: now,
-        };
-        let found = match self.logs.search(&rule.sql, range, MAX_TEST_ROWS).await {
-            Ok(found) => found,
-            // OpenObserve does not accept the search. Any other error is not
-            // about the rule, and must not remove it.
-            Err(SearchError::Http(HttpError::Status { status, message }))
-                if status == reqwest::StatusCode::BAD_REQUEST =>
-            {
-                return Ok(Some(format!("OpenObserve rejects it: {message}")));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let devices: BTreeSet<_> = found
-            .parse::<Match>()?
-            .into_iter()
-            .map(|row| row.device)
-            .collect();
+        let mut devices = BTreeSet::new();
+        for range in self.test_ranges(rule, now) {
+            let found = match self.logs.search(&rule.sql, range, MAX_TEST_ROWS).await {
+                Ok(found) => found,
+                // OpenObserve does not accept the search. Any other error is
+                // not about the rule, and must not remove it.
+                Err(SearchError::Http(HttpError::Status { status, message }))
+                    if status == reqwest::StatusCode::BAD_REQUEST =>
+                {
+                    return Ok(Some(format!("OpenObserve rejects it: {message}")));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            devices.extend(found.parse::<Match>()?.into_iter().map(|row| row.device));
+        }
         // A serious rule is never held back for this. If it matches many
         // devices, that may be the attack.
         if rule.level == Level::Medium && devices.len() > self.options.max_devices {
@@ -260,6 +266,25 @@ impl Updater {
             )));
         }
         Ok(None)
+    }
+
+    /// The past logs to try a rule on. A rule that counts over a long time gets
+    /// that much at once, as it will when it runs.
+    fn test_ranges(&self, rule: &Rule, now: i64) -> Vec<TimeRange> {
+        let whole = micros(self.options.test_period);
+        let step = if rule.counts_long() {
+            i64::from(rule.period_minutes) * MINUTE
+        } else {
+            whole
+        };
+        let mut ranges = Vec::new();
+        let mut end = now;
+        while end > now.saturating_sub(whole) {
+            let start = end.saturating_sub(step);
+            ranges.push(TimeRange { start, end });
+            end = start;
+        }
+        ranges
     }
 
     /// Changes OpenObserve from one set to the other. If that fails halfway,
@@ -281,7 +306,7 @@ impl Updater {
     /// Makes the pipelines in OpenObserve match `set`.
     async fn install(&self, set: &RuleSet) -> Result<(), HttpError> {
         let mut existing = self.pipelines.list().await?;
-        for rule in &set.rules {
+        for rule in set.rules.iter().filter(|rule| !rule.counts_long()) {
             match existing.remove(&rule.id) {
                 Some(old) if old.runs(rule) => {}
                 Some(old) => self.pipelines.update(&old, rule).await?,
@@ -293,6 +318,10 @@ impl Updater {
         }
         Ok(())
     }
+}
+
+fn micros(duration: Duration) -> i64 {
+    i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
 }
 
 fn compare(

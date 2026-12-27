@@ -13,7 +13,8 @@ use serde_json::{Map, Value, json};
 const WORDS: &str = "select max min _timestamp as first_seen client device domain target qtype \
     detail count matches rule_id rule_title rule_level rule_author rule_about rule_url source_stream from \
     where action and or not group by coalesce src_ip split_part message dst_ip cast dst_port \
-    varchar log_type pihole unifi ilike like is null true false in e";
+    varchar log_type pihole unifi ilike like is null true false in e case when then else end try_cast as \
+    bigint distinct counted sum last_seen";
 
 #[derive(Debug, Arbitrary)]
 struct Input {
@@ -23,7 +24,19 @@ struct Input {
     firewall: bool,
     items: Vec<Item>,
     not: bool,
+    count: Option<Count>,
     /// A whole file, instead of one built from the fields above.
+    raw: Option<String>,
+}
+
+/// The end of a condition in the older format that counts matches.
+#[derive(Debug, Arbitrary)]
+struct Count {
+    field: Option<u8>,
+    by: u8,
+    more_than: u64,
+    minutes: u16,
+    /// Text in place of the limit.
     raw: Option<String>,
 }
 
@@ -90,18 +103,34 @@ impl Input {
                 (format!("{field}{modifier}"), values.into())
             })
             .collect();
-        json!({
-            "title": self.title,
-            "id": "00000000-0000-4000-8000-000000000001",
-            "author": self.author,
-            "level": "high",
-            "logsource": { "category": if self.firewall { "firewall" } else { "dns" } },
-            "detection": {
-                "selection": selection,
-                "condition": if self.not { "not selection" } else { "selection" },
-            },
-        })
-        .to_string()
+        let condition = if self.not {
+            "not selection"
+        } else {
+            "selection"
+        };
+        let (count, minutes) = self.count.as_ref().map_or_else(Default::default, |count| {
+            let name = |field: u8| fields[usize::from(field) % fields.len()];
+            let limit = count
+                .raw
+                .clone()
+                .unwrap_or_else(|| count.more_than.to_string());
+            let field = count.field.map(name).unwrap_or_default();
+            let by = name(count.by);
+            (
+                format!(" | count({field}) by {by} > {limit}"),
+                count.minutes,
+            )
+        });
+        // JSON is also valid YAML, but the condition needs a line of its own.
+        format!(
+            "title: {}\nid: 00000000-0000-4000-8000-000000000001\nauthor: {}\nlevel: high\n\
+             logsource: {}\ndetection:\n  selection: {}\n  timeframe: {minutes}m\n  \
+             condition: {condition}{count}\n",
+            json!(self.title),
+            json!(self.author),
+            json!({ "category": if self.firewall { "firewall" } else { "dns" } }),
+            json!(selection),
+        )
     }
 }
 
@@ -158,7 +187,7 @@ fuzz_target!(|input: Input| {
         }
         assert!(
             rest.chars()
-                .all(|c| c.is_alphanumeric() || " _(),.*=<>\"-".contains(c)),
+                .all(|c| c.is_alphanumeric() || " _(),.*=<>\"-/|".contains(c)),
             "{rest}"
         );
     }

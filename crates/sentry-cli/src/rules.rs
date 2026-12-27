@@ -1,4 +1,9 @@
-use std::{io::Write, path::Path, process::ExitCode, time::Duration};
+use std::{
+    io::Write,
+    path::Path,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
@@ -6,6 +11,7 @@ use sentry_detect::{Credentials, OpenObserveConfig};
 use sentry_rules::{
     ALERT_STREAM, DEFAULT_SOURCE, INTERVAL_MINUTES, Report, Rule, Updater, UpdaterOptions,
 };
+use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
 use crate::{run::now, secret};
@@ -13,9 +19,9 @@ use crate::{run::now, secret};
 const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
 const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// How often --watch checks whether an update is due. This is also the wait
-/// after a failed update.
-const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// How long to wait after a failed update.
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+const INTERVAL: Duration = Duration::from_secs(INTERVAL_MINUTES as u64 * 60);
 
 /// The sign-in is separate from the one that reads logs. The password comes
 /// from OPENOBSERVE_RULES_PASSWORD or OPENOBSERVE_RULES_PASSWORD_FILE.
@@ -114,23 +120,37 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-/// Updates once a week, also across restarts. It never stops by itself.
+/// Updates once a week, also across restarts, and runs the rules that count
+/// over a long time. It never stops by itself.
 async fn watch(updater: &Updater) -> anyhow::Result<()> {
+    let mut timer = tokio::time::interval(INTERVAL);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut failed_at: Option<Instant> = None;
     loop {
+        timer.tick().await;
         // Read each time, because the other commands change it.
         let state = updater.state()?;
-        if !state.paused && is_due(state.updated_at, now()?) {
+        let waiting = failed_at.is_some_and(|time| time.elapsed() < RETRY_AFTER);
+        if !state.paused && !waiting && is_due(state.updated_at, now()?) {
+            failed_at = None;
             match updater.update(now()?, false).await {
                 Ok(report) => print(&describe(&report, false))?,
-                Err(problem) => error!(
-                    error = format!("{:#}", anyhow::Error::from(problem)),
-                    "could not update the rules, will try again in an hour"
-                ),
+                Err(problem) => {
+                    failed_at = Some(Instant::now());
+                    error!(
+                        error = format!("{:#}", anyhow::Error::from(problem)),
+                        "could not update the rules, will try again in an hour"
+                    );
+                }
             }
-        } else {
-            info!(paused = state.paused, "no update is due");
         }
-        tokio::time::sleep(CHECK_INTERVAL).await;
+        match updater.count(now()?).await {
+            Ok(matches) => info!(matches, "ran the rules that count over a long time"),
+            Err(problem) => error!(
+                error = format!("{:#}", anyhow::Error::from(problem)),
+                "could not run the rules that count over a long time, will try again"
+            ),
+        }
     }
 }
 
@@ -191,8 +211,8 @@ fn describe(report: &Report, dry_run: bool) -> String {
         lines.push(format!("  {}: {}", skipped.path, skipped.reason));
     }
     lines.push(format!(
-        "OpenObserve runs the rules every {INTERVAL_MINUTES} minutes and stores matches in \
-         {ALERT_STREAM}."
+        "The rules run every {INTERVAL_MINUTES} minutes and their matches are stored in \
+         {ALERT_STREAM}. Rules that count over a longer time need \"rules update --watch\"."
     ));
     lines.join("\n")
 }
