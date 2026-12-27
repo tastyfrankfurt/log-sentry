@@ -92,11 +92,15 @@ When the checks pass, CI tags `v<version>` and publishes a [release](https://git
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --exclude sentry-fuzz --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 cargo audit
 cargo deny check
 ```
+
+Outside tests, CI rejects `#[allow(...)]` and `#[expect(...)]`, so fix the finding instead.
+
+The Docker image and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
 
 One test runs the SQL on a real OpenObserve. It writes made-up logs, so only use a throwaway instance. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run:
 

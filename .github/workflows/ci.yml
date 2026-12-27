@@ -21,7 +21,18 @@ jobs:
         with:
           tool: cargo-audit,cargo-deny
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --exclude sentry-fuzz --all-targets --all-features --locked -- -D warnings
+      # Lints must be fixed, not silenced. Tests in crates/*/tests are exempt,
+      # and clippy.toml already relaxes the rules for unit tests.
+      - name: Reject silenced lints
+        run: |
+          found=0
+          grep -rPzl --include='*.rs' '#\s*!?\s*\[[^\]]*\b(allow|expect)\s*\(' crates/*/src && found=1
+          grep -nE '"(allow|expect)"' Cargo.toml crates/*/Cargo.toml && found=1
+          if [ "$found" = 1 ]; then
+            echo "::error::Fix the lint instead of using allow or expect in the files above."
+            exit 1
+          fi
       - run: cargo test --workspace --locked
       - run: cargo audit
       - run: cargo deny check
@@ -35,6 +46,15 @@ jobs:
           persist-credentials: false
       - run: docker build --tag log-sentry:ci .
       - run: docker run --rm --read-only log-sentry:ci --version
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-audit
+      # cargo audit passes a binary that has no dependency list, so check for it.
+      - name: Audit the built binary
+        run: |
+          docker cp "$(docker create log-sentry:ci):/sentry-cli" sentry-cli
+          cargo audit bin sentry-cli 2>&1 | tee audit.log
+          grep -q "Found 'cargo auditable' data" audit.log
 
   # Publishes a release when the version in Cargo.toml changes on main and the
   # checks above have passed. Does nothing if that version is already released.
