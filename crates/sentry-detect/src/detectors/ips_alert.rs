@@ -14,6 +14,10 @@ const ALERTS_SQL: &str = include_str!("../../sql/ips_alerts.sql");
 const ADDRESSES_SQL: &str = include_str!("../../sql/device_addresses.sql");
 const DNS_SQL: &str = include_str!("../../sql/device_dns.sql");
 
+const SIGNATURE: &str = "UNIFIipsSignatureId";
+const ADDRESS_FIELDS: [&str; 4] = ["src", "UNIFIsrcClientIp", "dst", "UNIFIdstClientIp"];
+const MAC_FIELDS: [&str; 2] = ["UNIFIsrcClientMac", "UNIFIdstClientMac"];
+
 const MAX_ALERTS: usize = 1000;
 const MINUTE: i64 = 60 * 1_000_000;
 /// How long before and after an alert to look at DNS queries.
@@ -72,11 +76,16 @@ impl IpsAlert {
         let mut cases = Vec::new();
         for alert in alerts.parse::<Alert>()? {
             let device = Device::from_alert(&alert.message);
-            let key = format!(
+            let mut key = format!(
                 "{} {}",
-                cef::field(&alert.message, "UNIFIipsSignatureId").unwrap_or("unknown"),
+                cef::field(&alert.message, SIGNATURE).unwrap_or("unknown"),
                 device.label()
             );
+            // A key that could be wrong might match an unrelated alert, which
+            // would then be dropped. Only an exact copy counts as a repeat.
+            if is_ambiguous(&alert.message) {
+                key = format!("{key} {}", alert.message);
+            }
             if !keys.insert(key.clone()) {
                 continue;
             }
@@ -105,6 +114,15 @@ impl Detector for IpsAlert {
     }
 }
 
+/// Whether the signature or the device of an alert cannot be told for sure.
+fn is_ambiguous(message: &str) -> bool {
+    [SIGNATURE]
+        .iter()
+        .chain(&ADDRESS_FIELDS)
+        .chain(&MAC_FIELDS)
+        .any(|key| cef::is_ambiguous(message, key))
+}
+
 /// The home device in an alert, as far as the alert identifies it.
 enum Device {
     Address(IpAddr),
@@ -114,14 +132,14 @@ enum Device {
 
 impl Device {
     fn from_alert(message: &str) -> Self {
-        let address = ["src", "UNIFIsrcClientIp", "dst", "UNIFIdstClientIp"]
+        let address = ADDRESS_FIELDS
             .iter()
             .filter_map(|key| cef::field(message, key)?.parse().ok())
             .find(|address| is_private(*address));
         if let Some(address) = address {
             return Self::Address(address);
         }
-        ["UNIFIsrcClientMac", "UNIFIdstClientMac"]
+        MAC_FIELDS
             .iter()
             .find_map(|key| {
                 let text = cef::field(message, key)?;
