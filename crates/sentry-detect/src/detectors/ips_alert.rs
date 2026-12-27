@@ -4,7 +4,7 @@ use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
-use super::{MAX_CASE_LINES, is_private};
+use super::{MAX_CASE_LINES, is_private, one_line};
 use crate::{
     Detector, DetectorFuture, OpenObserveClient, SearchError, cef,
     sql::{Mac, Param, render},
@@ -80,7 +80,7 @@ impl IpsAlert {
             if !keys.insert(key.clone()) {
                 continue;
             }
-            let mut lines = vec![alert.message];
+            let mut lines = vec![one_line(&alert.message)];
             if let Some(address) = device.address(client, alert.time).await? {
                 lines.extend(dns_lines(client, address, alert.time).await?);
             }
@@ -190,10 +190,10 @@ async fn dns_lines(
         .parse::<DnsRow>()?
         .into_iter()
         .map(|row| {
-            format!(
+            one_line(&format!(
                 "{} dns client={device} type={} domain={} queries={}",
                 row.first_seen, row.qtype, row.domain, row.queries
-            )
+            ))
         })
         .collect())
 }

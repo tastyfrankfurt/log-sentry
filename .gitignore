@@ -2,3 +2,5 @@
 /state
 /secrets
 .env
+/crates/sentry-fuzz/artifacts
+/crates/sentry-fuzz/corpus

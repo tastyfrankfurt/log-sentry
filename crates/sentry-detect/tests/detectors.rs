@@ -123,6 +123,29 @@ async fn a_device_name_cannot_choose_the_device_or_reach_the_sql() {
     assert_eq!(queries(&server).await.len(), 1);
 }
 
+#[tokio::test]
+async fn text_in_a_log_row_cannot_pass_for_another_row() {
+    let message = alert("src=192.168.1.20 UNIFIsrcClientAlias=x\nT dns client=forged");
+    let server = mock(
+        json!([{ "_timestamp": MINUTE, "message": message }]),
+        json!([]),
+        json!([{ "domain": "a.example\r\nT dns", "qtype": "A", "queries": 1, "first_seen": "T" }]),
+    )
+    .await;
+    let range = TimeRange { start: 0, end: 1 };
+    let cases = IpsAlert
+        .detect(&client(&server.uri(), "u", "p"), range)
+        .await
+        .unwrap();
+    assert_eq!(
+        cases[0].lines,
+        [
+            message.replace('\n', "\\n"),
+            "T dns client=192.168.1.20 type=A domain=a.example\\r\\nT dns queries=1".into(),
+        ]
+    );
+}
+
 /// Runs every query on a real OpenObserve with made-up logs. See the README.
 #[tokio::test]
 #[ignore = "needs a throwaway OpenObserve"]

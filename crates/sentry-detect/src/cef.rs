@@ -1,17 +1,29 @@
+//! Reads CEF, the format that UniFi uses for IPS alerts.
+
 /// Reads the value of `key` from the extension part of a CEF message.
 ///
 /// Values can contain spaces and are not escaped reliably, so a device could
 /// put `key=value` in its own name. If a key appears twice there is no way to
 /// tell which one is real, and the result is `None`.
-pub(crate) fn field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+pub fn field<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     // The extension follows seven fields that are separated by "|". UniFi's
     // syslog prefix has already taken "CEF:", but not the version number.
     let extension = message.splitn(8, '|').nth(7)?;
     let mut keys = Vec::new();
+    let mut previous = 0;
     for (equals, _) in extension.match_indices('=') {
-        let start = extension[..equals].rfind(' ').map_or(0, |space| space + 1);
+        // Only looks back to the previous "=", so that a message made of "="
+        // does not take quadratic time. A name never holds one anyway.
+        let since = &extension[previous..equals];
+        let space = since.rfind(' ');
+        let start = previous + space.map_or(0, |space| space + 1);
         let name = &extension[start..equals];
-        if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        let follows_space = space.is_some() || previous == 0;
+        previous = equals + 1;
+        if follows_space
+            && !name.is_empty()
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
             keys.push((start, equals, name));
         }
     }
