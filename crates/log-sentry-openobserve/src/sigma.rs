@@ -23,7 +23,12 @@ const PIHOLE_FIELDS: Fields = &[
     ("record_type", "qtype"),
     ("qtype_name", "qtype"),
     ("src_ip", "client"),
+    (ANSWER, ANSWER),
 ];
+/// What a DNS server answered. Only `sql/answers.sql` has this column.
+const ANSWER: &str = "answer";
+/// The most characters of an answer that a match shows.
+const MAX_ANSWER: usize = 200;
 const UNIFI_FIELDS: Fields = &[
     ("src_ip", "src_ip"),
     ("dst_ip", "dst_ip"),
@@ -37,6 +42,7 @@ const MINUTE: i64 = 60 * 1_000_000;
 const FIREWALL_EVENTS: &str = include_str!("../sql/firewall_events.sql");
 /// Where lookups come from if there are logs of Unbound too.
 pub(crate) const LOOKUP_STREAMS: &str = "pihole, unbound";
+const ANSWERS: &str = include_str!("../sql/answers.sql");
 const DIRECT_LOOKUPS: &str = include_str!("../sql/direct_lookups.sql");
 /// The part of a search for lookups that comes just before the rule's own
 /// condition. The one with a bracket is for lookups from two streams.
@@ -44,6 +50,9 @@ pub(crate) const LOOKUP_ENDS: [&str; 2] = [
     "FROM \"pihole\" WHERE action = 'query' AND ",
     ") WHERE action = 'query' AND ",
 ];
+
+/// The same for a search for answers.
+pub(crate) const ANSWER_END: &str = ") WHERE answer IS NOT NULL AND ";
 
 #[derive(Debug, Error)]
 pub enum ConvertError {
@@ -252,8 +261,23 @@ impl StreamConverter {
             return Err("gives no search".into());
         }
         let condition = conditions.join(" OR ");
-        let constants = constants(request.details, self.label);
+        let answers = self.stream == Stream::Pihole
+            && request
+                .rule
+                .detection
+                .named
+                .values()
+                .any(|detection| uses(detection, ANSWER));
+        // Unbound does not log its answers.
+        let label = if answers {
+            self.stream.name()
+        } else {
+            self.label
+        };
+        let constants = constants(request.details, label);
         let search = match request.counting {
+            Some(_) if answers => return Err("counts answers".into()),
+            None if answers => answers_sql(&constants, &condition),
             None => self.sql(&constants, &condition),
             Some(counting) => {
                 self.counting_sql(&constants, &condition, counting, request.minutes)?
@@ -341,6 +365,34 @@ impl StreamConverter {
              FROM {source} AND ({condition}) GROUP BY {groups}) \
              WHERE counted > {more_than} GROUP BY device"
         ))
+    }
+}
+
+/// One row for each device, name and answer.
+fn answers_sql(constants: &str, condition: &str) -> String {
+    let source = one_line(ANSWERS);
+    // The answer is text from the internet, like the name.
+    format!(
+        "SELECT _timestamp, last_seen, first_seen, device, target, \
+         CASE WHEN count(*) OVER (PARTITION BY target, answer) > 1 \
+         THEN qtype || ', several devices asked at that time, answer: ' || answer \
+         ELSE qtype || ', answer: ' || answer END AS detail, \
+         matches, {constants} \
+         FROM (SELECT max(_timestamp) AS _timestamp, max(_timestamp) AS last_seen, \
+         min(_timestamp) AS first_seen, client AS device, domain AS target, qtype, \
+         substr(answer, 1, {MAX_ANSWER}) AS answer, count(*) AS matches \
+         FROM ({source}{ANSWER_END}({condition}) \
+         GROUP BY client, domain, qtype, substr(answer, 1, {MAX_ANSWER}))"
+    )
+}
+
+fn uses(detection: &Detection, field: &str) -> bool {
+    match detection {
+        Detection::AllOf(items) => items
+            .iter()
+            .any(|item| item.field.name.as_deref() == Some(field)),
+        Detection::AnyOf(parts) => parts.iter().any(|part| uses(part, field)),
+        _ => false,
     }
 }
 
