@@ -1,6 +1,6 @@
 use std::{fmt, net::IpAddr};
 
-use sentry_rules::Rule;
+use log_sentry_detection::Rule;
 use serde_json::{Value, json};
 
 /// How the test of one rule ended.

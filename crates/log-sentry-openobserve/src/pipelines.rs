@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 
+use log_sentry_detection::{DELAY_MINUTES, Origin, Rule};
 use reqwest::{Method, RequestBuilder, Url};
 use secrecy::ExposeSecret;
 use sentry_core::http::{self, HttpError, RetryPolicy, read_json, send};
@@ -7,15 +8,8 @@ use sentry_detect::{Credentials, OpenObserveConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Origin, Rule};
+use crate::ALERT_STREAM;
 
-/// Where OpenObserve stores the matches.
-pub const ALERT_STREAM: &str = "sigma_alerts";
-/// How often a Sigma rule runs, and how much time each run covers. Those that
-/// count over a longer time are the exception.
-pub const INTERVAL_MINUTES: u32 = 15;
-/// Leaves time for the logs to arrive.
-pub const DELAY_MINUTES: u32 = 2;
 /// Marks the pipelines that belong to log-sentry. No others are touched.
 const PREFIX: &str = "log_sentry_sigma_";
 /// The most rows that one run of a rule can store, so that a flood of
@@ -25,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A pipeline that belongs to log-sentry. Only [`Pipelines::list`] makes these.
 #[derive(Debug, Clone)]
-pub(crate) struct Installed {
+struct Installed {
     pipeline_id: String,
     version: i64,
     enabled: bool,
@@ -34,7 +28,7 @@ pub(crate) struct Installed {
 }
 
 impl Installed {
-    pub(crate) fn runs(&self, rule: &Rule) -> bool {
+    fn runs(&self, rule: &Rule) -> bool {
         self.sql == limited(rule) && self.period == Some(rule.period_minutes)
     }
 }
@@ -125,7 +119,7 @@ impl Pipelines {
     }
 
     /// The pipelines that belong to log-sentry, by rule id.
-    pub(crate) async fn list(&self) -> Result<BTreeMap<String, Installed>, HttpError> {
+    async fn list(&self) -> Result<BTreeMap<String, Installed>, HttpError> {
         let list: List = self
             .retry
             .run("list pipelines", HttpError::is_retryable, || async {
@@ -150,7 +144,7 @@ impl Pipelines {
     }
 
     /// OpenObserve runs the search once before it accepts a pipeline.
-    pub(crate) async fn create(&self, rule: &Rule) -> Result<(), HttpError> {
+    async fn create(&self, rule: &Rule) -> Result<(), HttpError> {
         let body = self.body(rule, "", 0, true);
         // Not tried again, because a second try could add it twice.
         send(self.request(Method::POST, self.url.clone()).json(&body)).await?;
@@ -158,18 +152,37 @@ impl Pipelines {
     }
 
     /// Keeps a pipeline off if the user turned it off in OpenObserve.
-    pub(crate) async fn update(&self, old: &Installed, rule: &Rule) -> Result<(), HttpError> {
+    async fn update(&self, old: &Installed, rule: &Rule) -> Result<(), HttpError> {
         let body = self.body(rule, &old.pipeline_id, old.version, old.enabled);
         send(self.request(Method::PUT, self.url.clone()).json(&body)).await?;
         Ok(())
     }
 
-    pub(crate) async fn delete(&self, old: &Installed) -> Result<(), HttpError> {
+    async fn delete(&self, old: &Installed) -> Result<(), HttpError> {
         let mut url = self.url.clone();
         url.path_segments_mut()
             .map_err(|()| HttpError::InvalidUrl("the URL cannot have a path".into()))?
             .push(&old.pipeline_id);
         send(self.request(Method::DELETE, url)).await?;
+        Ok(())
+    }
+
+    /// Makes the pipelines match `rules`.
+    pub(crate) async fn install(
+        &self,
+        rules: impl Iterator<Item = &Rule>,
+    ) -> Result<(), HttpError> {
+        let mut existing = self.list().await?;
+        for rule in rules {
+            match existing.remove(&rule.id) {
+                Some(old) if old.runs(rule) => {}
+                Some(old) => self.update(&old, rule).await?,
+                None => self.create(rule).await?,
+            }
+        }
+        for old in existing.values() {
+            self.delete(old).await?;
+        }
         Ok(())
     }
 
@@ -238,5 +251,5 @@ impl Pipelines {
 }
 
 fn limited(rule: &Rule) -> String {
-    format!("{} ORDER BY matches DESC LIMIT {MAX_ROWS}", rule.sql)
+    format!("{} ORDER BY matches DESC LIMIT {MAX_ROWS}", rule.search)
 }

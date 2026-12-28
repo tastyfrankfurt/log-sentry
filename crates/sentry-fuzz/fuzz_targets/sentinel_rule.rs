@@ -7,8 +7,9 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use log_sentry_detection::{RuleFile, convert_sentinel};
+use log_sentry_openobserve::SqlConverter;
 use sentry_fuzz::without_literals;
-use sentry_rules::{RuleFile, convert_sentinel};
 use serde_json::json;
 
 /// Every word that log-sentry writes itself.
@@ -142,10 +143,11 @@ fuzz_target!(|input: Input| {
         })
         .to_string(),
     };
-    let (rules, _) = convert_sentinel(&input.commit, &[file]);
+    let converter = SqlConverter::new().expect("the field names are valid");
+    let (rules, _) = convert_sentinel(&input.commit, &[file], &converter);
     for rule in rules {
-        assert!(rule.sql.len() < 2_000_000, "a huge search");
-        let rest = without_literals(&rule.sql).expect("every literal ends");
+        assert!(rule.search.len() < 2_000_000, "a huge search");
+        let rest = without_literals(&rule.search).expect("every literal ends");
         assert!(
             !rest.contains("--") && !rest.contains("/*"),
             "a comment in {rest}"

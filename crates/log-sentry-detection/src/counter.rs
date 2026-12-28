@@ -1,11 +1,10 @@
 use std::{collections::BTreeMap, path::Path};
 
 use sentry_core::{StateError, StateFile, TimeRange};
-use sentry_detect::{OpenObserveClient, SearchError};
 use serde_json::Value;
 use tracing::error;
 
-use crate::{ALERT_STREAM, INTERVAL_MINUTES, MINUTE, Rule, pipelines::DELAY_MINUTES};
+use crate::{DELAY_MINUTES, DetectionModule, INTERVAL_MINUTES, MINUTE, Match, ModuleError, Rule};
 
 const FILE_NAME: &str = "counting.json";
 /// The most matches to store from one run of a rule.
@@ -16,10 +15,7 @@ const TOLERANCE: i64 = MINUTE;
 /// When each rule last ran, by its id.
 type Progress = BTreeMap<String, i64>;
 
-/// Runs the rules that need more time than a pipeline in OpenObserve covers.
-///
-/// A pipeline covers each period once. A rule that counts over a day would then
-/// only run at midnight.
+/// Runs the rules that the log store cannot run on a schedule.
 #[derive(Debug, Clone)]
 pub(crate) struct Counter {
     /// Not in the file with the rules, because other commands write that one
@@ -34,19 +30,19 @@ impl Counter {
         }
     }
 
-    /// Runs the rules that are due and stores their matches. Returns how many
-    /// there were. A rule that fails is tried again next time.
+    /// Runs those of `rules` that are due and stores their matches. Returns how
+    /// many there were. A rule that fails is tried again next time.
     pub(crate) async fn run(
         &self,
-        logs: &OpenObserveClient,
-        rules: impl Iterator<Item = &Rule>,
+        module: &dyn DetectionModule,
+        rules: &[Rule],
         now: i64,
     ) -> Result<usize, StateError> {
         let end = now.saturating_sub(i64::from(DELAY_MINUTES) * MINUTE);
         let before = self.file.read()?;
         let mut progress = Progress::new();
         let mut count = 0;
-        for rule in rules {
+        for rule in rules.iter().filter(|rule| !module.schedules(rule)) {
             let interval = i64::from(INTERVAL_MINUTES) * MINUTE;
             let last = before.get(&rule.id).copied().filter(|last| *last <= end);
             if let Some(last) = last
@@ -56,7 +52,7 @@ impl Counter {
                 continue;
             }
             let since = last.unwrap_or(end.saturating_sub(interval));
-            match store(logs, rule, end, since).await {
+            match store(module, rule, end, since).await {
                 Ok(matches) => {
                     count += matches;
                     progress.insert(rule.id.clone(), end);
@@ -79,18 +75,18 @@ impl Counter {
 }
 
 async fn store(
-    logs: &OpenObserveClient,
+    module: &dyn DetectionModule,
     rule: &Rule,
     end: i64,
     since: i64,
-) -> Result<usize, SearchError> {
+) -> Result<usize, ModuleError> {
     let range = TimeRange {
         start: end.saturating_sub(i64::from(rule.period_minutes) * MINUTE),
         end,
     };
-    let found = logs.search(&rule.sql, range, MAX_ROWS).await?;
-    let matches: Vec<Value> = found
-        .rows
+    let matches: Vec<Match> = module
+        .search(rule, range, MAX_ROWS)
+        .await?
         .into_iter()
         // The runs overlap, and an earlier one has already stored the rest.
         .filter(|row| {
@@ -98,13 +94,13 @@ async fn store(
             seen.is_some_and(|time| time >= since)
         })
         .map(|mut row| {
-            // OpenObserve refuses rows that are more than a few hours old.
+            // OpenObserve, for one, refuses rows that are a few hours old.
             row.insert("_timestamp".into(), end.into());
-            Value::Object(row)
+            row
         })
         .collect();
     if !matches.is_empty() {
-        logs.write(ALERT_STREAM, &matches).await?;
+        module.store(&matches).await?;
     }
     Ok(matches.len())
 }

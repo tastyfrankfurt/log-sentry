@@ -11,11 +11,11 @@ const MAX_MINUTES: u32 = 24 * 60;
 /// Sigma replaced this format, so its parser does not read it any more. The
 /// rules for scans and floods still use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Counting {
+pub struct Counting {
     /// Counts the different values of this field, or all rows without one.
-    pub(crate) field: Option<String>,
-    pub(crate) by: String,
-    pub(crate) more_than: u64,
+    pub field: Option<String>,
+    pub by: String,
+    pub more_than: u64,
 }
 
 impl Counting {

@@ -1,0 +1,32 @@
+[package]
+name = "log-sentry-openobserve"
+description = "Detection module that runs log-sentry's rules in OpenObserve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log-sentry-detection.workspace = true
+reqwest.workspace = true
+rsigma-convert.workspace = true
+rsigma-eval.workspace = true
+rsigma-parser.workspace = true
+secrecy.workspace = true
+sentry-core.workspace = true
+sentry-detect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wiremock.workspace = true

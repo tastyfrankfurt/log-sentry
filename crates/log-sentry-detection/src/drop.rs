@@ -2,32 +2,27 @@ use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::Path,
+    sync::Arc,
 };
 
 use reqwest::Url;
-use rsigma_convert::backends::postgres::string_literal;
 use sentry_core::{
     StateError, StateFile, TimeRange,
     http::{HttpError, RetryPolicy},
 };
-use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::{error, info, warn};
 
 use crate::{
-    ALERT_STREAM, MINUTE,
-    convert::{firewall_events, one_line},
+    DELAY_MINUTES, Details, DetectionModule, Level, MINUTE, Match, ModuleError,
     download::{DownloadError, download},
-    kql::PRIVATE,
-    pipelines::DELAY_MINUTES,
 };
 
 pub const DEFAULT_LISTS: &str = "https://www.spamhaus.org/drop/";
 const FILES: [&str; 2] = ["drop_v4.json", "drop_v6.json"];
 const HOME_PAGE: &str = "https://www.spamhaus.org/drop/";
-const CONNECTIONS_SQL: &str = include_str!("../sql/connections.sql");
 const FILE_NAME: &str = "drop.json";
 
 const HOUR: i64 = 60 * MINUTE;
@@ -54,7 +49,7 @@ pub enum DropError {
     #[error("the list is not valid: {0}")]
     Invalid(String),
     #[error("cannot search the logs or store the matches")]
-    Search(#[from] SearchError),
+    Search(#[from] ModuleError),
     #[error(transparent)]
     State(#[from] StateError),
 }
@@ -211,32 +206,17 @@ pub struct DropState {
 pub struct DropCheck {
     /// The folder with the files, with a slash at the end.
     lists: String,
-    logs: OpenObserveClient,
+    module: Arc<dyn DetectionModule>,
     file: StateFile<DropState>,
 }
 
-#[derive(Deserialize)]
-struct Connection {
-    src_ip: Option<String>,
-    dst_ip: Option<String>,
-    dst_port: Option<i64>,
-    action: String,
-    times: u64,
-    first_seen: i64,
-    last_seen: i64,
-}
-
 impl DropCheck {
-    pub fn new(
-        lists: String,
-        config: &OpenObserveConfig,
-        state_dir: &Path,
-    ) -> Result<Self, HttpError> {
-        Ok(Self {
+    pub fn new(lists: String, module: Arc<dyn DetectionModule>, state_dir: &Path) -> Self {
+        Self {
             lists,
-            logs: OpenObserveClient::new(config, OpenObserveOptions::default())?,
+            module,
             file: StateFile::new(state_dir, FILE_NAME),
-        })
+        }
     }
 
     pub fn state(&self) -> Result<DropState, StateError> {
@@ -278,7 +258,7 @@ impl DropCheck {
             });
         let matches = self.search(&state.list, TimeRange { start, end }).await?;
         if !matches.is_empty() {
-            self.logs.write(ALERT_STREAM, &matches).await?;
+            self.module.store(&matches).await?;
         }
         state.searched_to = Some(end);
         self.file.write(&state)?;
@@ -302,11 +282,8 @@ impl DropCheck {
     }
 
     /// The addresses are compared here, so none of them leaves the network.
-    async fn search(&self, list: &DropList, range: TimeRange) -> Result<Vec<Value>, SearchError> {
-        let sql = one_line(CONNECTIONS_SQL)
-            .replace("{{private}}", &string_literal(PRIVATE))
-            .replace("{{events}}", &firewall_events());
-        let found = self.logs.search(&sql, range, MAX_CONNECTIONS).await?;
+    async fn search(&self, list: &DropList, range: TimeRange) -> Result<Vec<Match>, ModuleError> {
+        let found = self.module.connections(range, MAX_CONNECTIONS).await?;
         if found.truncated {
             warn!(
                 MAX_CONNECTIONS,
@@ -316,7 +293,7 @@ impl DropCheck {
         // The same address is often in many rows.
         let mut known: BTreeMap<IpAddr, Option<&Network>> = BTreeMap::new();
         let mut matches = Vec::new();
-        for connection in found.parse::<Connection>()? {
+        for connection in found.rows {
             let address = |text: &Option<String>| text.as_deref()?.parse::<IpAddr>().ok();
             let (source, target) = (address(&connection.src_ip), address(&connection.dst_ip));
             let mut listed = |address: Option<IpAddr>| {
@@ -326,42 +303,48 @@ impl DropCheck {
             };
             let blocked = connection.action == "denied";
             let (device, (address, network), level) = match (listed(target), listed(source)) {
-                (Some(found), _) if blocked => (source, found, "medium"),
-                (Some(found), _) => (source, found, "high"),
+                (Some(found), _) if blocked => (source, found, Level::Medium),
+                (Some(found), _) => (source, found, Level::High),
                 // The internet always knocks. It only matters if it got in.
-                (None, Some(found)) if !blocked => (target, found, "high"),
+                (None, Some(found)) if !blocked => (target, found, Level::High),
                 _ => continue,
             };
-            matches.push(json!({
-                "_timestamp": range.end,
-                "first_seen": connection.first_seen,
-                "last_seen": connection.last_seen,
-                "device": device,
-                "target": address,
-                "detail": format!(
-                    "{} {} port {}, in {}/{} {}",
-                    if blocked { "blocked" } else { "allowed" },
-                    if target == Some(address) { "to" } else { "from" },
-                    connection
-                        .dst_port
-                        .map_or_else(|| "unknown".to_owned(), |port| port.to_string()),
-                    network.address,
-                    network.bits,
-                    network.sblid,
-                ),
-                "matches": connection.times,
-                "rule_id": "spamhaus_drop",
-                "rule_title": "Connection with a network on the Spamhaus DROP list",
-                "rule_level": level,
-                "rule_author": "The Spamhaus Project",
-                "rule_about": "The DROP list has networks that were stolen or that criminals run \
-                    for malware, spam and attacks. Normal services are hardly ever on it.",
-                "rule_url": HOME_PAGE,
-                "source_stream": "unifi",
-            }));
+            let detail = format!(
+                "{} {} port {}, in {}/{} {}",
+                if blocked { "blocked" } else { "allowed" },
+                if target == Some(address) {
+                    "to"
+                } else {
+                    "from"
+                },
+                connection
+                    .dst_port
+                    .map_or_else(|| "unknown".to_owned(), |port| port.to_string()),
+                network.address,
+                network.bits,
+                network.sblid,
+            );
+            let mut row = Match::new();
+            for (name, value) in details(level).columns() {
+                row.insert(name.into(), value.into());
+            }
+            for (name, value) in [
+                ("_timestamp", json!(range.end)),
+                ("first_seen", json!(connection.first_seen)),
+                ("last_seen", json!(connection.last_seen)),
+                ("device", json!(device)),
+                ("target", json!(address)),
+                ("detail", detail.into()),
+                ("matches", json!(connection.times)),
+                ("source_stream", found.source_stream.into()),
+            ] {
+                row.insert(name.into(), value);
+            }
+            matches.push(row);
         }
         // What got through comes first.
-        matches.sort_by_key(|row| row["rule_level"] != "high");
+        matches
+            .sort_by_key(|row| row.get("rule_level") != Some(&Value::from(Level::High.as_str())));
         if matches.len() > MAX_MATCHES {
             warn!(
                 MAX_MATCHES,
@@ -370,6 +353,19 @@ impl DropCheck {
             matches.truncate(MAX_MATCHES);
         }
         Ok(matches)
+    }
+}
+
+fn details(level: Level) -> Details {
+    Details {
+        id: "spamhaus_drop".into(),
+        title: "Connection with a network on the Spamhaus DROP list".into(),
+        level,
+        author: "The Spamhaus Project".into(),
+        about: "The DROP list has networks that were stolen or that criminals run for malware, \
+                spam and attacks. Normal services are hardly ever on it."
+            .into(),
+        url: HOME_PAGE.into(),
     }
 }
 

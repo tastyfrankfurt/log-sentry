@@ -306,7 +306,7 @@ The context size is fixed at 8192 tokens, because changing it makes the server r
 
 ## Releasing
 
-1. Set the new version in `Cargo.toml`: `version` under `[workspace.package]`, and the same number on each `sentry-*` line under `[workspace.dependencies]`.
+1. Set the new version in `Cargo.toml`: `version` under `[workspace.package]`, and the same number on each `sentry-*` and `log-sentry-*` line under `[workspace.dependencies]`.
 2. Run `cargo check` so that `Cargo.lock` picks it up.
 3. If you want to write the release notes yourself, put them in `.github/release-notes/v<version>.md`. Otherwise GitHub writes them from the merged pull requests.
 4. Merge to `main`.
@@ -332,6 +332,19 @@ One test runs the SQL on a real OpenObserve. It writes made-up logs, so only use
 ```sh
 cargo test -p sentry-detect --test detectors -- --ignored
 ```
+
+### Detection modules
+
+A detection module lets log-sentry run its rules in one kind of log store. OpenObserve is the first and only one so far. Splunk, Elastic or OpenSearch would each get a crate of their own.
+
+| Crate | What it does |
+|---|---|
+| `log-sentry-detection` | Everything that does not depend on the log store: it downloads the rules, checks them, tries them on past logs, updates them and rolls them back. It also defines what a module has to do. |
+| `log-sentry-openobserve` | The module for OpenObserve. It turns rules into SQL, installs them as pipelines and stores the matches in `sigma_alerts`. |
+
+A new module implements two traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, and `DetectionModule` installs and runs them. `crates/log-sentry-detection/tests/module.rs` has a small example. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
+
+Only the rules are behind this interface. The checks and the hourly review in `sentry-detect`, the results in `llm_triage` and `sentry-cli replay` still work with OpenObserve only.
 
 ### Fuzzing
 

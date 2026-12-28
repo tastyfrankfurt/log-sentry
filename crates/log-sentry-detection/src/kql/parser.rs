@@ -6,7 +6,7 @@ use super::token::{Token, tokens};
 const MAX_DEPTH: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Expr {
+pub enum Expr {
     Name(String),
     Text(String),
     Number(i64),
@@ -19,14 +19,14 @@ pub(super) enum Expr {
 }
 
 /// A result with the names that a query gives it.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Item {
-    pub(super) names: Vec<String>,
-    pub(super) value: Expr,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub names: Vec<String>,
+    pub value: Expr,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Stage {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
     Where(Expr),
     Extend(Vec<Item>),
     Project(Vec<Item>),
@@ -37,14 +37,14 @@ pub(super) enum Stage {
     Serialize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Program {
-    pub(super) table: String,
-    pub(super) arguments: Vec<(Option<String>, Expr)>,
-    pub(super) stages: Vec<Stage>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub table: String,
+    pub arguments: Vec<(Option<String>, Expr)>,
+    pub stages: Vec<Stage>,
 }
 
-pub(super) fn parse(text: &str) -> Result<Program, String> {
+pub fn parse(text: &str) -> Result<Program, String> {
     let mut parser = Parser {
         tokens: tokens(text)?.into_iter().peekable(),
         constants: HashMap::new(),

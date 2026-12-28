@@ -1,15 +1,14 @@
 use reqwest::Url;
-use rsigma_convert::backends::postgres::string_literal;
 use rsigma_parser::Timespan;
 use sentry_core::http::{HttpError, RetryPolicy};
 use serde::Deserialize;
 use tracing::warn;
 
 use crate::{
-    Level, MINUTE, Origin, Rule, RuleFile, Skipped,
-    convert::{clean, is_uuid},
+    Details, Level, MINUTE, Origin, Rule, RuleConverter, RuleFile, Skipped,
     download::{DownloadError, download},
     kql,
+    rule::{clean, is_uuid},
 };
 
 pub const DEFAULT_COMMITS: &str = "https://api.github.com/repos/Azure/Azure-Sentinel/commits";
@@ -28,8 +27,6 @@ const HOUR: u32 = 60;
 const DAY: u32 = 24 * HOUR;
 /// How the daily version of a rule differs from Microsoft's.
 const DAILY: &str = "Changed by log-sentry to count over a day and for each destination.";
-/// The time of the run. Matches get it because the review reads the newest ones.
-const NOW: &str = "CAST(to_unixtime(now()) * 1000000 AS BIGINT)";
 
 /// Where to find Microsoft Sentinel's rules.
 ///
@@ -158,12 +155,16 @@ struct File {
     trigger_threshold: i64,
 }
 
-/// Turns the rules that fit UniFi's logs into SQL.
-pub fn convert_sentinel(commit: &str, files: &[RuleFile]) -> (Vec<Rule>, Vec<Skipped>) {
+/// Turns the rules that fit the logs into searches.
+pub fn convert_sentinel(
+    commit: &str,
+    files: &[RuleFile],
+    converter: &dyn RuleConverter,
+) -> (Vec<Rule>, Vec<Skipped>) {
     let mut rules: Vec<Rule> = Vec::new();
     let mut skipped = Vec::new();
     for file in files {
-        let result = convert(commit, file).and_then(|converted| {
+        let result = convert(commit, file, converter).and_then(|converted| {
             if rules.iter().any(|known| known.id == converted.0.id) {
                 return Err("has the same id as another rule".into());
             }
@@ -185,7 +186,11 @@ pub fn convert_sentinel(commit: &str, files: &[RuleFile]) -> (Vec<Rule>, Vec<Ski
 
 /// Converts a rule. One that looks for regular connections also gets a version
 /// that counts over a day, because Microsoft's misses slow ones.
-fn convert(commit: &str, file: &RuleFile) -> Result<(Rule, Option<Rule>), String> {
+fn convert(
+    commit: &str,
+    file: &RuleFile,
+    converter: &dyn RuleConverter,
+) -> Result<(Rule, Option<Rule>), String> {
     let rule: File = yaml_serde::from_str(&file.text).map_err(|_| "cannot be read".to_owned())?;
     if rule.kind != "Scheduled" || rule.trigger_operator != "gt" || rule.trigger_threshold != 0 {
         return Err("does not alert on every match".into());
@@ -205,16 +210,6 @@ fn convert(commit: &str, file: &RuleFile) -> Result<(Rule, Option<Rule>), String
     if period_minutes > MAX_PERIOD {
         return Err(format!("needs {} of logs", rule.query_period));
     }
-    let query = kql::translate(&rule.query, kql::Counting::AsWritten)?;
-    // A rule that counts per hour or less finds the same in an hour of logs as
-    // in a day of them.
-    let period_minutes = match query.span {
-        Some(span) if span <= i64::from(HOUR) * MINUTE => HOUR,
-        _ => period_minutes.max(HOUR),
-    };
-    if period_minutes > DAY {
-        return Err(format!("needs {} of logs at once", rule.query_period));
-    }
     let title = clean(
         rule.name
             .replace("(ASIM Network Session schema)", "")
@@ -222,73 +217,50 @@ fn convert(commit: &str, file: &RuleFile) -> Result<(Rule, Option<Rule>), String
     );
     let about = rule.description.trim_matches(['\'', '\n', ' ']);
     let url = format!("{REPOSITORY}/{commit}/{}", file.path.replace(' ', "%20"));
-    let build = |query: &kql::Query, id: String, title: String, about: &str, period_minutes| {
-        let constants = [
-            ("rule_id", id.clone()),
-            ("rule_title", title.clone()),
-            ("rule_level", level.as_str().to_owned()),
-            ("rule_author", "Microsoft".to_owned()),
-            ("rule_about", clean(about)),
-            ("rule_url", clean(&url)),
-            ("source_stream", "unifi".to_owned()),
-        ]
-        .map(|(name, value)| format!("{} AS {name}", string_literal(&value)))
-        .join(", ");
-        Ok::<_, String>(Rule {
-            id,
-            title,
-            level,
-            sql: matches_sql(query, &constants)?,
-            period_minutes,
-            origin: Origin::Sentinel,
-        })
+    let details = Details {
+        id: rule.id.to_ascii_lowercase(),
+        title,
+        level,
+        author: "Microsoft".into(),
+        about: clean(about),
+        url: clean(&url),
     };
-    let id = rule.id.to_ascii_lowercase();
+    let program = kql::parse(&rule.query)?;
+    let found = converter.sentinel(&program, kql::Counting::AsWritten, &details)?;
+    // A rule that counts per hour or less finds the same in an hour of logs as
+    // in a day of them.
+    let period_minutes = match found.span {
+        Some(span) if span <= i64::from(HOUR) * MINUTE => HOUR,
+        _ => period_minutes.max(HOUR),
+    };
+    if period_minutes > DAY {
+        return Err(format!("needs {} of logs at once", rule.query_period));
+    }
     let mut daily = None;
-    if query.regular && query.span.is_some() {
-        match kql::translate(&rule.query, kql::Counting::PerDay) {
-            Ok(query) => {
-                daily = Some(build(
-                    &query,
-                    format!("{id}-daily"),
-                    format!("{title}, counted per day"),
-                    &format!("{DAILY} {about}"),
-                    DAY,
-                )?);
-            }
-            Err(reason) => warn!(rule = id, reason, "a rule cannot count per day"),
+    if found.regular && found.span.is_some() {
+        let details = Details {
+            id: format!("{}-daily", details.id),
+            title: format!("{}, counted per day", details.title),
+            about: clean(&format!("{DAILY} {about}")),
+            ..details.clone()
+        };
+        match converter.sentinel(&program, kql::Counting::PerDay, &details) {
+            Ok(found) => daily = Some(build(details, found.search, DAY)),
+            Err(reason) => warn!(rule = details.id, reason, "a rule cannot count per day"),
         }
     }
-    Ok((build(&query, id, title, about, period_minutes)?, daily))
+    Ok((build(details, found.search, period_minutes), daily))
 }
 
-/// Gives the results of a rule the same columns as the matches of Sigma rules.
-/// The device is the side that is on the home network.
-fn matches_sql(query: &kql::Query, constants: &str) -> Result<String, String> {
-    if !query.has("SrcIpAddr") {
-        return Err("does not say which device it is about".into());
+fn build(details: Details, search: String, period_minutes: u32) -> Rule {
+    Rule {
+        id: details.id,
+        title: details.title,
+        level: details.level,
+        search,
+        period_minutes,
+        origin: Origin::Sentinel,
     }
-    let other = if query.has("DstIpAddr") {
-        "\"DstIpAddr\""
-    } else {
-        "CAST(NULL AS VARCHAR)"
-    };
-    let seen = if query.has("TimeGenerated") {
-        "\"TimeGenerated\""
-    } else {
-        NOW
-    };
-    let detail = query.detail();
-    let home = kql::is_private("\"SrcIpAddr\"");
-    Ok(format!(
-        "SELECT {NOW} AS _timestamp, max(seen) AS last_seen, min(seen) AS first_seen, \
-         device, target, max(detail) AS detail, count(*) AS matches, {constants} \
-         FROM (SELECT CASE WHEN {home} THEN \"SrcIpAddr\" ELSE {other} END AS device, \
-         CASE WHEN {home} THEN {other} ELSE \"SrcIpAddr\" END AS target, \
-         {seen} AS seen, {detail} AS detail FROM ({})) \
-         GROUP BY device, target",
-        query.sql
-    ))
 }
 
 fn minutes(time: &str) -> Result<u32, String> {

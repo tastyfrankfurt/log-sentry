@@ -1,5 +1,5 @@
 -- One row for each rule, device and target, with the most serious rules first.
--- OpenObserve writes this stream when it runs the rules from sentry-rules.
+-- OpenObserve writes this stream when it runs the rules from log-sentry-openobserve.
 SELECT
     rule_id,
     device,

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ALLOWED: &str = "192.0.2.53";
-const QUERIES: [&str; 10] = [
+const QUERIES: [&str; 11] = [
     include_str!("../../sentry-detect/sql/ips_alerts.sql"),
     include_str!("../../sentry-detect/sql/device_addresses.sql"),
     include_str!("../../sentry-detect/sql/device_dns.sql"),
@@ -31,6 +31,7 @@ const QUERIES: [&str; 10] = [
     include_str!("../../sentry-detect/sql/target_firewall.sql"),
     include_str!("../../sentry-detect/sql/device_firewall.sql"),
     include_str!("../../sentry-detect/sql/device_blocked.sql"),
+    include_str!("../../sentry-detect/sql/replay_tests.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -44,6 +45,7 @@ struct Input {
     devices: Answer<Device>,
     lines: Answer<Text>,
     matches: Answer<Match>,
+    tests: Answer<RuleTest>,
     seen: Answer<Seen>,
 }
 
@@ -114,12 +116,32 @@ struct Match {
     last_seen: i64,
 }
 
+/// A test of a rule by `sentry-cli replay`.
+#[derive(Debug, Arbitrary)]
+struct RuleTest {
+    rule: u8,
+    device: Field,
+    target: Option<Target>,
+    started_at: i64,
+    ended_at: i64,
+}
+
 /// What a device contacted, which is mostly up to whoever controls the device.
 #[derive(Debug, Arbitrary)]
 enum Target {
     Name(u8, u8),
     Quoted(String),
     Field(Field),
+}
+
+impl Target {
+    fn text(&self) -> String {
+        match self {
+            Self::Name(host, domain) => format!("h{host}.d{domain}.example"),
+            Self::Quoted(text) => format!("a.example' OR {text}"),
+            Self::Field(field) => field.text(),
+        }
+    }
 }
 
 #[derive(Debug, Arbitrary)]
@@ -230,15 +252,10 @@ impl Row for Device {
 
 impl Row for Match {
     fn json(&self) -> Value {
-        let target = self.target.as_ref().map(|target| match target {
-            Target::Name(host, domain) => format!("h{host}.d{domain}.example"),
-            Target::Quoted(text) => format!("a.example' OR {text}"),
-            Target::Field(field) => field.text(),
-        });
         json!({
             "rule_id": self.rule.to_string(),
             "device": self.device.as_ref().map(Field::text),
-            "target": target,
+            "target": self.target.as_ref().map(Target::text),
             "detail": self.text,
             "title": self.text,
             "level": self.text,
@@ -248,6 +265,18 @@ impl Row for Match {
             "source_stream": self.text,
             "matches": self.matches,
             "last_seen": self.last_seen,
+        })
+    }
+}
+
+impl Row for RuleTest {
+    fn json(&self) -> Value {
+        json!({
+            "rule_id": self.rule.to_string(),
+            "device": self.device.text(),
+            "target": self.target.as_ref().map(Target::text).unwrap_or_default(),
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
         })
     }
 }
@@ -284,11 +313,13 @@ fn identify(sql: &str) -> Option<usize> {
             let Some((name, text)) = piece.split_once("}}") else {
                 return false;
             };
-            // Only the pattern holds a character that ends a value elsewhere.
-            let end = if name == "private" {
-                rest.find("')").map(|end| end + 1)
-            } else {
-                rest.find([')', '\n', ',']).or(Some(rest.len()))
+            // Whatever follows the closing quote has to be the same as in the file, so
+            // a value cannot end early without anyone noticing.
+            let end = match rest.strip_prefix('\'') {
+                Some(quoted) => quoted.find('\'').map(|end| end + 2),
+                None => rest
+                    .find(|c: char| c != '-' && !c.is_ascii_digit())
+                    .or(Some(rest.len())),
             };
             let Some((value, after)) = end.and_then(|end| rest.split_at_checked(end)) else {
                 return false;
@@ -394,6 +425,7 @@ fuzz_target!(|input: Input| {
             Some(5) => input.matches.reply(),
             Some(6..=8) => input.seen.reply(),
             Some(9) => input.lines.reply(),
+            Some(10) => input.tests.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());

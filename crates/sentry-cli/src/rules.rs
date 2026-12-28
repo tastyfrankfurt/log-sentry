@@ -2,16 +2,18 @@ use std::{
     io::Write,
     path::Path,
     process::ExitCode,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
-use sentry_detect::{Credentials, OpenObserveConfig};
-use sentry_rules::{
-    ALERT_STREAM, DEFAULT_LISTS, DEFAULT_SOURCE, DropCheck, INTERVAL_MINUTES, Report, Rule,
+use log_sentry_detection::{
+    DEFAULT_LISTS, DEFAULT_SOURCE, DetectionModule, DropCheck, INTERVAL_MINUTES, Report, Rule,
     Sentinel, Sources, Updater, UpdaterOptions,
 };
+use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
+use sentry_detect::{Credentials, OpenObserveConfig};
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
@@ -99,11 +101,14 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         sigma: args.source,
         sentinel: args.sentinel.then(Sentinel::default),
     };
-    let updater = Updater::new(sources, &config, UpdaterOptions::default(), state_dir)?;
+    let options = UpdaterOptions::default();
+    let module: Arc<dyn DetectionModule> =
+        Arc::new(OpenObserve::new(&config, options.retry.clone())?);
+    let updater = Updater::new(sources, Arc::clone(&module), options, state_dir);
 
     let drop_check = if args.spamhaus {
         let lists = DEFAULT_LISTS.to_owned();
-        Some(DropCheck::new(lists, &config, state_dir)?)
+        Some(DropCheck::new(lists, module, state_dir))
     } else {
         None
     };

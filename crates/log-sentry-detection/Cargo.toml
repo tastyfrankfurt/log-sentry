@@ -1,6 +1,6 @@
 [package]
-name = "sentry-rules"
-description = "Turns Sigma rules into scheduled OpenObserve searches for log-sentry"
+name = "log-sentry-detection"
+description = "Downloads detection rules and keeps them running through a detection module"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,12 +14,8 @@ workspace = true
 [dependencies]
 flate2.workspace = true
 reqwest.workspace = true
-rsigma-convert.workspace = true
-rsigma-eval.workspace = true
 rsigma-parser.workspace = true
-secrecy.workspace = true
 sentry-core.workspace = true
-sentry-detect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
@@ -30,4 +26,3 @@ yaml_serde.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio.workspace = true
-wiremock.workspace = true
