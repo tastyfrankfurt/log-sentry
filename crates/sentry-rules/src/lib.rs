@@ -11,14 +11,18 @@ mod drop;
 mod kql;
 mod pipelines;
 mod sentinel;
+mod trigger;
 mod updater;
 
 pub use archive::{Archive, ArchiveError, RuleFile};
 pub use convert::{Conversion, ConvertError, Level, Origin, Rule, Skipped, convert};
 pub use download::{DEFAULT_SOURCE, DownloadError};
 pub use drop::{DEFAULT_LISTS, DropCheck, DropError, DropList, DropState};
-pub use pipelines::{ALERT_STREAM, INTERVAL_MINUTES};
+pub use pipelines::{
+    ALERT_STREAM, DELAY_MINUTES, INTERVAL_MINUTES, PipelineStatus, pipeline_status,
+};
 pub use sentinel::{Sentinel, convert_sentinel};
+pub use trigger::{Activity, Count, Counted, Trigger, trigger};
 pub use updater::{Report, RuleSet, Sources, State, UpdateError, Updater, UpdaterOptions};
 
 /// In microseconds, like the times in OpenObserve.

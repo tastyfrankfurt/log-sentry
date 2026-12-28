@@ -185,6 +185,12 @@ async fn mock_matches(status: u16, matches: Value) -> MockServer {
             if sql.contains("sigma_alerts") {
                 return ResponseTemplate::new(status).set_body_json(&matches);
             }
+            if sql.contains("log_sentry_replay") {
+                return ResponseTemplate::new(200).set_body_json(json!({ "hits": [{
+                    "rule_id": "tested", "device": "192.168.1.20", "target": "x.test",
+                    "started_at": 0, "ended_at": 200 * MINUTE,
+                }] }));
+            }
             let row = if sql.contains("Threat Detected") {
                 json!([
                     { "_timestamp": 1, "message": alert("src=192.168.1.20 dst=203.0.113.9") },
@@ -234,6 +240,9 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
         rule_match("r1", "y.evil.example", time - 1),
         rule_match("r1", "other.example", time - 2),
         rule_match("r1", "a'b.quoted.example", time - 3),
+        // A test of the rules caused the first one.
+        rule_match("tested", "x.test", time - 4),
+        rule_match("tested", "y.example", time - 5),
     ] });
     let server = mock_matches(200, hits).await;
     let client = mock_client(&server);
@@ -251,6 +260,7 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
             "r1 192.168.1.20 evil.example",
             "r1 192.168.1.20 other.example",
             "r1 192.168.1.20 quoted.example",
+            "tested 192.168.1.20 y.example",
         ]
     );
     // Matches are stored late, so the search runs half an hour behind.

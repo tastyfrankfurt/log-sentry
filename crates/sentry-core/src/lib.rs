@@ -1,6 +1,10 @@
 //! Shared types, configuration and HTTP handling for log-sentry.
 #![forbid(unsafe_code)]
 
+/// Where the rule tests are recorded. The review of the matches reads it, so
+/// that it does not judge matches that a test caused.
+pub const REPLAY_STREAM: &str = "log_sentry_replay";
+
 mod assessment;
 mod case;
 mod config;

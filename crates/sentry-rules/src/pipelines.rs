@@ -15,7 +15,7 @@ pub const ALERT_STREAM: &str = "sigma_alerts";
 /// count over a longer time are the exception.
 pub const INTERVAL_MINUTES: u32 = 15;
 /// Leaves time for the logs to arrive.
-pub(crate) const DELAY_MINUTES: u32 = 2;
+pub const DELAY_MINUTES: u32 = 2;
 /// Marks the pipelines that belong to log-sentry. No others are touched.
 const PREFIX: &str = "log_sentry_sigma_";
 /// The most rows that one run of a rule can store, so that a flood of
@@ -37,6 +37,35 @@ impl Installed {
     pub(crate) fn runs(&self, rule: &Rule) -> bool {
         self.sql == limited(rule) && self.period == Some(rule.period_minutes)
     }
+}
+
+/// How a rule is installed in OpenObserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineStatus {
+    Running,
+    TurnedOff,
+    Missing,
+    /// It runs another search than the rule has.
+    Different,
+}
+
+/// Looks up the pipelines of `rules`, in the same order. This changes nothing.
+pub async fn pipeline_status(
+    config: &OpenObserveConfig,
+    rules: &[Rule],
+) -> Result<Vec<PipelineStatus>, HttpError> {
+    let installed = Pipelines::new(config, RetryPolicy::default())?
+        .list()
+        .await?;
+    Ok(rules
+        .iter()
+        .map(|rule| match installed.get(&rule.id) {
+            None => PipelineStatus::Missing,
+            Some(found) if !found.enabled => PipelineStatus::TurnedOff,
+            Some(found) if !found.runs(rule) => PipelineStatus::Different,
+            Some(_) => PipelineStatus::Running,
+        })
+        .collect())
 }
 
 /// Reads and changes the scheduled pipelines in OpenObserve.
