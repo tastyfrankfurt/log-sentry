@@ -74,7 +74,11 @@ mod tests {
             include_str!("../sql/sigma_matches.sql"),
             include_str!("../sql/target_dns.sql"),
             include_str!("../sql/target_firewall.sql"),
+            include_str!("../sql/replay_devices.sql"),
+            include_str!("../sql/replay_matches.sql"),
+            include_str!("../sql/replay_sender.sql"),
             include_str!("../sql/replay_tests.sql"),
+            include_str!("../sql/stored_matches.sql"),
         ] {
             assert!(!sql.to_lowercase().contains("concat"), "{sql}");
         }

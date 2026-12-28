@@ -8,12 +8,13 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Archive, Blocked, DetectionModule, ModuleError, Origin, ReviewLogs, Rule, RuleFile, Target,
-    convert, convert_sentinel,
+    Archive, Blocked, DetectionModule, Direction, Domain, ModuleError, Origin, ReplayLogs,
+    ReviewLogs, Rule, RuleFile, RuleStatus, Target, TestRecord, TestResult, Traffic, convert,
+    convert_sentinel,
 };
 use log_sentry_openobserve::{
     Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PipelineStatus, SqlConverter, firewall_summary, pipeline_status,
+    SqlConverter,
 };
 use sentry_core::{TimeRange, http::RetryPolicy};
 use serde_json::json;
@@ -125,8 +126,8 @@ async fn rules_run_in_a_real_openobserve() {
     module.install(&rules).await.unwrap();
     // Installing the same again must not touch or double anything.
     module.install(&rules).await.unwrap();
-    let status = pipeline_status(&config, &rules).await.unwrap();
-    assert_eq!(status, vec![PipelineStatus::Running; rules.len()]);
+    let status = module.status(&rules).await.unwrap();
+    assert_eq!(status, vec![RuleStatus::Running; rules.len()]);
 
     let range = TimeRange {
         start: now - HOUR,
@@ -150,16 +151,12 @@ async fn rules_run_in_a_real_openobserve() {
     let lookups = module.lookups(range, 10).await.unwrap();
     assert!(!lookups.rows.is_empty());
 
-    let summary = logs.search(&firewall_summary(), range, 10).await.unwrap();
-    let results: Vec<_> = summary
-        .rows
-        .iter()
-        .map(|row| (row["direction"].as_str(), row["result"].as_str()))
-        .collect();
     // Another test can have written more to the same OpenObserve.
-    for result in ["Failure", "Success"] {
-        let expected = (Some("Outbound"), Some(result));
-        assert!(results.contains(&expected), "{results:?}");
+    let traffic = module.traffic(range).await.unwrap();
+    for blocked in [true, false] {
+        let expected =
+            |row: &Traffic| row.direction == Direction::Outbound && row.blocked == blocked;
+        assert!(traffic.iter().any(expected), "{traffic:?}");
     }
 
     let broken = Rule {
@@ -170,8 +167,8 @@ async fn rules_run_in_a_real_openobserve() {
     assert!(matches!(error, ModuleError::Rejected(_)), "{error}");
 
     module.install(&[]).await.unwrap();
-    let status = pipeline_status(&config, &rules).await.unwrap();
-    assert_eq!(status, vec![PipelineStatus::Missing; rules.len()]);
+    let status = module.status(&rules).await.unwrap();
+    assert_eq!(status, vec![RuleStatus::Missing; rules.len()]);
 }
 
 /// Runs every search of the review, for a device and for an attacker.
@@ -227,7 +224,12 @@ async fn the_review_reads_a_real_openobserve() {
     let found = matches.iter().find(|row| row.rule_id == "review").unwrap();
     assert_eq!((&found.device, found.matches), (&None, 2));
     assert_eq!(found.target.as_deref(), Some(ATTACKER));
-    assert_eq!(logs.rule_tests(range, 10).await.unwrap()[0].device, HOME);
+    let tests = logs.rule_tests(range, 10).await.unwrap();
+    assert!(
+        tests
+            .iter()
+            .any(|test| test.rule_id == "review" && test.device == HOME)
+    );
 
     let expected = Blocked {
         dst_ip: Some(HOME.into()),
@@ -252,4 +254,66 @@ async fn the_review_reads_a_real_openobserve() {
         .await
         .unwrap();
     assert_eq!(lookups[0].domain, "review.example");
+}
+
+/// Runs every search of a test of the rules, and records one.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn a_replay_reads_and_writes_a_real_openobserve() {
+    const TESTER: &str = "192.168.7.3";
+    let module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time = i64::try_from(now.as_micros()).unwrap() - MINUTE;
+
+    let lookup = json!({ "_timestamp": time, "action": "query", "client": TESTER,
+        "domain": "replay.test", "qtype": "A" });
+    logs.write("pihole", &[lookup]).await.unwrap();
+    let found = json!({ "_timestamp": time, "rule_id": "replayed", "device": TESTER,
+        "target": "replay.test", "rule_title": "t", "matches": 1, "last_seen": time });
+    logs.write("sigma_alerts", &[found]).await.unwrap();
+    let record = TestRecord {
+        run_id: time.to_string(),
+        started_at: time,
+        ended_at: time + 1,
+        device: TESTER.parse().unwrap(),
+        rule_id: "replayed".into(),
+        rule_title: "t".into(),
+        rule_level: "high",
+        target: "replay.test".into(),
+        result: TestResult::Passed,
+        reason: String::new(),
+    };
+    module.store_tests(&[record]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: time - MINUTE,
+        end: time + 5 * MINUTE,
+    };
+    let name = Domain::parse("replay.test").unwrap();
+    let sender = module.looked_up_by(&name, range).await.unwrap();
+    assert_eq!(sender.as_deref(), Some(TESTER));
+    let device = TESTER.parse().unwrap();
+    let matches = module.matches_about(device, range, 10).await.unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(
+        (matches[0].rule_id.as_str(), matches[0].last_seen),
+        ("replayed", time)
+    );
+    let stored = module.stored(range, 100).await.unwrap();
+    let stored = stored.iter().find(|row| row.rule_id == "replayed").unwrap();
+    assert_eq!(
+        (stored.matches, stored.device.as_deref()),
+        (1, Some(TESTER))
+    );
+    let devices = module.test_devices(range).await.unwrap();
+    assert!(devices.contains(&TESTER.to_owned()), "{devices:?}");
+    // The review finds the record too.
+    let tests = logs.rule_tests(range, 100).await.unwrap();
+    assert!(
+        tests
+            .iter()
+            .any(|test| test.rule_id == "replayed" && test.device == TESTER)
+    );
 }

@@ -1,7 +1,6 @@
 use std::net::Ipv4Addr;
 
-use log_sentry_detection::{Origin, Rule};
-use log_sentry_openobserve::{Activity, Counted, PipelineStatus, Trigger, schedules, trigger};
+use log_sentry_detection::{Activity, Counted, Origin, ReplayLogs, Rule, RuleStatus, Trigger};
 
 use crate::dns::record_type;
 
@@ -71,12 +70,16 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(rules: Vec<(Rule, PipelineStatus)>, options: &Options) -> Self {
+    pub(crate) fn new(
+        module: &dyn ReplayLogs,
+        rules: Vec<(Rule, RuleStatus)>,
+        options: &Options,
+    ) -> Self {
         let tests = rules
             .into_iter()
             .filter(|(rule, _)| options.only.is_empty() || options.only.contains(&rule.id))
             .map(|(rule, status)| Test {
-                step: step(&rule, status, options),
+                step: step(module, &rule, status, options),
                 rule,
             })
             .collect();
@@ -88,20 +91,21 @@ impl Plan {
     }
 }
 
-fn step(rule: &Rule, status: PipelineStatus, options: &Options) -> Step {
-    if schedules(rule) {
+fn step(module: &dyn ReplayLogs, rule: &Rule, status: RuleStatus, options: &Options) -> Step {
+    if module.schedules(rule) {
+        let store = module.name();
         match status {
-            PipelineStatus::Running => {}
-            PipelineStatus::TurnedOff => {
-                return Step::Skip("its pipeline is turned off in OpenObserve".into());
+            RuleStatus::Running => {}
+            RuleStatus::TurnedOff => {
+                return Step::Skip(format!("its pipeline is turned off in {store}"));
             }
-            PipelineStatus::Missing => {
-                return Step::Broken("its pipeline is not in OpenObserve".into());
+            RuleStatus::Missing => {
+                return Step::Broken(format!("its pipeline is not in {store}"));
             }
-            PipelineStatus::Different => {
-                return Step::Broken(
-                    "its pipeline in OpenObserve is not the one that log-sentry installed".into(),
-                );
+            RuleStatus::Different => {
+                return Step::Broken(format!(
+                    "its pipeline in {store} is not the one that log-sentry installed"
+                ));
             }
         }
     }
@@ -112,7 +116,8 @@ fn step(rule: &Rule, status: PipelineStatus, options: &Options) -> Step {
                 .into(),
         );
     }
-    trigger(rule)
+    module
+        .trigger(rule)
         .and_then(|trigger| from_trigger(trigger, options))
         .unwrap_or_else(Step::Skip)
 }
@@ -208,7 +213,7 @@ fn connections(
 
 #[cfg(test)]
 mod tests {
-    use log_sentry_openobserve::Count;
+    use log_sentry_detection::Count;
 
     use super::*;
 

@@ -483,9 +483,9 @@ A detection module lets log-sentry run its rules in one kind of log store. OpenO
 | `log-sentry-detection` | Everything that does not depend on the log store: it downloads the rules, checks them, tries them on past logs, updates them and rolls them back. It also defines what a module has to do. |
 | `log-sentry-openobserve` | The module for OpenObserve. It turns rules into SQL, installs them as pipelines and stores the matches in `sigma_alerts`. It also has the client that the other crates search and write with. |
 
-A new module implements four traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, `DetectionModule` installs and runs them, `ReviewLogs` gives the hourly review the matches and related logs, and `CheckLogs` gives the other checks theirs. `crates/log-sentry-detection/tests/module.rs` and `crates/sentry-detect/tests/module.rs` have small examples. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
+A new module implements five traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, `DetectionModule` installs and runs them, `ReviewLogs` gives the hourly review the matches and related logs, `CheckLogs` gives the other checks theirs, and `ReplayLogs` lets `sentry-cli replay` test the rules. The file `tests/module.rs` in `log-sentry-detection`, `sentry-detect` and `sentry-replay` has a small example. The module is created in `rules.rs`, `run.rs` and `replay.rs` in `crates/sentry-cli/src`.
 
-The rules and all the checks in `sentry-detect` are behind this interface. The results in `llm_triage`, the audit mode of the firewall control and `sentry-cli replay` still work with OpenObserve only.
+The rules, all the checks in `sentry-detect` and `sentry-cli replay` are behind this interface. The results in `llm_triage` and the audit mode of the firewall control still work with OpenObserve only.
 
 ### Control modules
 

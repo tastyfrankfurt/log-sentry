@@ -1,7 +1,6 @@
 use std::{fmt, net::IpAddr};
 
-use log_sentry_detection::Rule;
-use serde_json::{Value, json};
+use log_sentry_detection::{Rule, TestRecord, TestResult};
 
 /// How the test of one rule ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,11 +13,11 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    fn label(&self) -> &'static str {
+    fn result(&self) -> TestResult {
         match self {
-            Self::Passed => "passed",
-            Self::Failed(_) => "failed",
-            Self::NotTested(_) => "not_tested",
+            Self::Passed => TestResult::Passed,
+            Self::Failed(_) => TestResult::Failed,
+            Self::NotTested(_) => TestResult::NotTested,
         }
     }
 
@@ -59,55 +58,60 @@ impl Report {
         !self.false_alarm && !self.tests.iter().any(failed)
     }
 
-    /// One row for each rule.
-    pub(crate) fn rows(&self) -> Vec<Value> {
+    /// One record for each rule.
+    pub(crate) fn records(&self) -> Vec<TestRecord> {
         self.tests
             .iter()
             .map(|test| {
-                let result = (test.outcome.label(), test.outcome.reason());
-                row(self, test, result, self.ended_at)
+                let result = (test.outcome.result(), test.outcome.reason());
+                record(self, test, result, self.ended_at)
             })
             .collect()
     }
 
-    /// The rows from before the traffic is sent. The review of the matches needs
+    /// The records from before the traffic is sent. The review of the matches needs
     /// them if the test is stopped early.
-    pub(crate) fn running_rows(&self, until: i64) -> Vec<Value> {
+    pub(crate) fn running_records(&self, until: i64) -> Vec<TestRecord> {
         self.tests
             .iter()
             .filter(|test| !matches!(test.outcome, Outcome::NotTested(_)))
-            .map(|test| row(self, test, ("running", ""), until))
+            .map(|test| record(self, test, (TestResult::Running, ""), until))
             .collect()
     }
 }
 
-fn row(report: &Report, test: &Tested, (result, reason): (&str, &str), ended_at: i64) -> Value {
-    json!({
-        "run_id": report.started_at.to_string(),
-        "started_at": report.started_at,
-        "ended_at": ended_at,
-        "device": report.device,
-        "rule_id": test.rule.id,
-        "rule_title": test.rule.title,
-        "rule_level": test.rule.level.as_str(),
-        "target": test.target.as_deref().unwrap_or_default(),
-        "result": result,
-        "reason": reason,
-    })
+fn record(
+    report: &Report,
+    test: &Tested,
+    (result, reason): (TestResult, &str),
+    ended_at: i64,
+) -> TestRecord {
+    TestRecord {
+        run_id: report.started_at.to_string(),
+        started_at: report.started_at,
+        ended_at,
+        device: report.device,
+        rule_id: test.rule.id.clone(),
+        rule_title: test.rule.title.clone(),
+        rule_level: test.rule.level.as_str(),
+        target: test.target.clone().unwrap_or_default(),
+        result,
+        reason: reason.to_owned(),
+    }
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let count = |label: &str| {
+        let count = |result: TestResult| {
             let tests = self.tests.iter();
-            tests.filter(|test| test.outcome.label() == label).count()
+            tests.filter(|test| test.outcome.result() == result).count()
         };
         writeln!(
             f,
             "{} passed, {} failed, {} not tested",
-            count("passed"),
-            count("failed"),
-            count("not_tested")
+            count(TestResult::Passed),
+            count(TestResult::Failed),
+            count(TestResult::NotTested)
         )?;
         writeln!(
             f,
@@ -117,17 +121,17 @@ impl fmt::Display for Report {
         if self.false_alarm {
             writeln!(f, "PROBLEM: a harmless lookup raised an alert too.")?;
         }
-        for (label, heading) in [
-            ("failed", "Failed"),
-            ("not_tested", "Not tested"),
-            ("passed", "Passed"),
+        for (result, heading) in [
+            (TestResult::Failed, "Failed"),
+            (TestResult::NotTested, "Not tested"),
+            (TestResult::Passed, "Passed"),
         ] {
-            if count(label) == 0 {
+            if count(result) == 0 {
                 continue;
             }
             writeln!(f, "\n{heading}")?;
             for test in &self.tests {
-                if test.outcome.label() != label {
+                if test.outcome.result() != result {
                     continue;
                 }
                 write!(f, "  {}  {}", test.rule.id, test.rule.title)?;

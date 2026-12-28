@@ -3,11 +3,13 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     process::ExitCode,
+    sync::Arc,
 };
 
 use anyhow::Context;
 use clap::Args;
-use log_sentry_openobserve::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserve, OpenObserveConfig};
+use sentry_core::http::RetryPolicy;
 use sentry_replay::{Options, Plan, Replay, Step, Timing};
 
 use crate::{
@@ -71,7 +73,11 @@ pub async fn run(args: ReplayArgs, state_dir: &Path) -> anyhow::Result<ExitCode>
         only: args.rule.iter().map(|id| id.to_ascii_lowercase()).collect(),
     };
     let server = SocketAddr::new(args.dns, args.dns_port);
-    let replay = Replay::new(&config, server, Timing::default())?;
+    let replay = Replay::new(
+        Arc::new(OpenObserve::new(&config, RetryPolicy::default())?),
+        server,
+        Timing::default(),
+    );
     if args.past {
         print(&replay.past(state_dir).await?.to_string())?;
         return Ok(ExitCode::SUCCESS);
