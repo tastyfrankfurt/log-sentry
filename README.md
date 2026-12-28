@@ -82,7 +82,7 @@ Use an OpenObserve user made for this. The open source OpenObserve has no roles,
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
-- **Blocked connections:** UniFi stores these as text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
+- **Blocked connections:** UniFi logs these in two forms. In the lines of a firewall rule, the rule's name says so, for example `[LAN_WAN-D-10000]`, where `D` is drop and `R` is reject. The other form is text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
 - **Held back:** a rule that OpenObserve rejects, and a new low or medium rule that matched more than 5 devices in the last 7 days.
 - **Still running, but matching a lot:** an installed rule that reaches that limit stays, because it could be seeing an attack that spreads. The update reports it and keeps the installed version. If it is only noise, turn it off with `rules disable`.
 - **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.

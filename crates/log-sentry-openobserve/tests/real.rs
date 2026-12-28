@@ -171,6 +171,68 @@ async fn rules_run_in_a_real_openobserve() {
     assert_eq!(status, vec![RuleStatus::Missing; rules.len()]);
 }
 
+/// The lines of a firewall rule only say in the rule's name what happened.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn dropped_firewall_lines_count_as_blocked() {
+    const SCANNER: &str = "192.168.7.4";
+    const TARGET: &str = "198.51.100.44";
+    let module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let time = (now / MINUTE - 5) * MINUTE;
+
+    let line = |start: &str, source_port: u16, port: u16| {
+        json!({ "_timestamp": time, "log_type": "firewall", "src_ip": SCANNER,
+            "dst_ip": TARGET, "dst_port": port,
+            "message": format!("{start} IN=br0 OUT=eth8 MAC=aa SRC={SCANNER} DST={TARGET} LEN=60 \
+                PROTO=UDP SPT={source_port} DPT={port} LEN=40") })
+    };
+    let mut lines: Vec<_> = (1..=10)
+        .map(|port| line("[LAN_WAN-D-10000] DESCR=\"Block\"", 5000, port))
+        .collect();
+    lines.extend([
+        line("[LAN_WAN-R-10001] DESCR=\"Block\"", 5000, 11),
+        // The description looks like the name of a rule that drops.
+        line("[LAN_WAN-A-10002] DESCR=\"[X-D-1] Allow\"", 5000, 12),
+        // An answer to mDNS.
+        line("[LAN_WAN-D-10000] DESCR=\"Block\"", 5353, 13),
+        line("no name", 5000, 14),
+    ]);
+    logs.write("unifi", &lines).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: now - HOUR,
+        end: now,
+    };
+    let rows = module.connections(range, 1000).await.unwrap().rows;
+    let mut found: Vec<_> = rows
+        .iter()
+        .filter(|row| row.src_ip.as_deref() == Some(SCANNER))
+        .map(|row| (row.dst_port.unwrap(), row.action.as_str()))
+        .collect();
+    found.sort_unstable();
+    let mut expected: Vec<_> = (1..=11).map(|port| (port, "denied")).collect();
+    expected.extend([(12, "allowed"), (14, "allowed")]);
+    assert_eq!(found, expected);
+
+    let scan = sigma(
+        5,
+        "firewall",
+        "  selection:\n    action: denied\n  timeframe: 24h\n  \
+         condition: selection | count(dst_port) by src_ip > 10\n",
+    );
+    let archive = Archive {
+        commit: "c".into(),
+        files: vec![scan],
+    };
+    let rules = convert(&archive, &SqlConverter::new().unwrap()).rules;
+    let matches = module.search(&rules[0], range, 10).await.unwrap();
+    assert!(matches.iter().any(|row| row["device"] == SCANNER));
+}
+
 /// Runs every search of the review, for a device and for an attacker.
 #[tokio::test]
 #[ignore = "needs a throwaway OpenObserve"]
