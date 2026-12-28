@@ -12,7 +12,7 @@ use log_sentry_detection::{
 };
 use log_sentry_openobserve::{
     Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PipelineStatus, SqlConverter, pipeline_status,
+    PipelineStatus, SqlConverter, firewall_summary, pipeline_status,
 };
 use sentry_core::{TimeRange, http::RetryPolicy};
 use serde_json::json;
@@ -144,6 +144,15 @@ async fn rules_run_in_a_real_openobserve() {
     assert!(!connections.rows.is_empty());
     let lookups = module.lookups(range, 10).await.unwrap();
     assert!(!lookups.rows.is_empty());
+
+    let summary = logs.search(&firewall_summary(), range, 10).await.unwrap();
+    let results: Vec<_> = summary
+        .rows
+        .iter()
+        .map(|row| (row["direction"].as_str(), row["result"].as_str()))
+        .collect();
+    let outgoing = |result| (Some("Outbound"), Some(result));
+    assert_eq!(results, [outgoing("Failure"), outgoing("Success")]);
 
     let broken = Rule {
         search: "SELECT nothing FROM \"pihole\"".into(),

@@ -6,7 +6,7 @@ use std::{
 };
 
 use log_sentry_detection::{DELAY_MINUTES, INTERVAL_MINUTES, State};
-use log_sentry_openobserve::{ALERT_STREAM, pipeline_status, schedules};
+use log_sentry_openobserve::{ALERT_STREAM, firewall_summary, pipeline_status, schedules};
 use log_sentry_openobserve::{
     OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError,
 };
@@ -21,6 +21,7 @@ use tracing::{info, warn};
 
 use crate::{
     dns::{Resolver, record_type},
+    past::{Past, Stored, Traffic},
     plan::{Options, Plan, Step, Test},
     report::{Outcome, Report, Tested},
 };
@@ -29,6 +30,11 @@ const MINUTE: i64 = 60 * 1_000_000;
 /// How long OpenObserve can take to run the rules and store the matches.
 const SLACK: i64 = 4 * MINUTE;
 const MAX_ROWS: usize = 1000;
+/// How far back [`Replay::past`] looks, which is as far as the updater does.
+const PAST_DAYS: i64 = 7;
+const DAY: i64 = 24 * 60 * MINUTE;
+/// One row for each rule and device.
+const MAX_PAST_ROWS: usize = 20_000;
 /// Too short for the system to send a second packet, which would be logged too.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Between the packets of a flood. About 1000 have to fit in a minute.
@@ -143,6 +149,51 @@ impl Replay {
         }
         let status = pipeline_status(&self.config, &rules).await?;
         Ok(Plan::new(rules.into_iter().zip(status).collect(), options))
+    }
+
+    /// What the rules stored in the last days. This sends no traffic.
+    pub async fn past(&self, state_dir: &Path) -> Result<Past, ReplayError> {
+        #[derive(Deserialize)]
+        struct Device {
+            device: String,
+        }
+
+        let rules = State::read(state_dir)?.installed.rules;
+        if rules.is_empty() {
+            return Err(ReplayError::NoRules(state_dir.display().to_string()));
+        }
+        let status = pipeline_status(&self.config, &rules).await?;
+        let installed: Vec<_> = rules
+            .into_iter()
+            .zip(status)
+            // The "rules" service runs the others, without a pipeline.
+            .map(|(rule, status)| {
+                let status = schedules(&rule).then_some(status);
+                (rule, status)
+            })
+            .collect();
+        let now = now()?;
+        let range = TimeRange {
+            start: now - PAST_DAYS * DAY,
+            end: now,
+        };
+        let traffic: Vec<Traffic> = self.rows(&firewall_summary(), range, MAX_ROWS).await?;
+        let devices: Vec<Device> = self
+            .rows(
+                &format!("SELECT device FROM \"{REPLAY_STREAM}\" GROUP BY device"),
+                range,
+                MAX_ROWS,
+            )
+            .await?;
+        let devices: Vec<String> = devices.into_iter().map(|row| row.device).collect();
+        let sql = format!(
+            "SELECT rule_id, max(rule_title) AS rule_title, device, count(*) AS matches, \
+             max(_timestamp) AS stored_at FROM \"{ALERT_STREAM}\" GROUP BY rule_id, device"
+        );
+        let stored: Vec<Stored> = self.rows(&sql, range, MAX_PAST_ROWS).await?;
+        Ok(Past::new(
+            PAST_DAYS, now, traffic, &installed, stored, &devices,
+        ))
     }
 
     /// Sends the traffic, waits for the matches and stores the report.
@@ -336,8 +387,7 @@ impl Replay {
         }))
     }
 
-    /// Searches from the start of the test until now. A stream that does not
-    /// exist yet has no rows.
+    /// Searches from the start of the test until now.
     async fn search<T: DeserializeOwned>(
         &self,
         sql: &str,
@@ -348,7 +398,17 @@ impl Replay {
             start: started_at - MINUTE,
             end: now()? + MINUTE,
         };
-        match self.logs.search(sql, range, MAX_ROWS).await {
+        self.rows(sql, range, MAX_ROWS).await
+    }
+
+    /// A stream that does not exist yet has no rows.
+    async fn rows<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<Vec<T>, ReplayError> {
+        match self.logs.search(sql, range, limit).await {
             Err(error) if error.is_missing_stream() => Ok(Vec::new()),
             found => Ok(found?.parse()?),
         }
