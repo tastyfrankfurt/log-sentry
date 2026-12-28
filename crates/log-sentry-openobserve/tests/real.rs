@@ -258,6 +258,9 @@ async fn the_review_reads_a_real_openobserve() {
         cef("200|Threat Detected", &format!("src={ATTACKER} dst={HOME}")),
         json!({ "_timestamp": time, "log_type": "firewall", "src_ip": ATTACKER,
             "dst_ip": HOME, "dst_port": 8443, "message": "allowed" }),
+        json!({ "_timestamp": time - 1, "log_type": "firewall", "src_ip": ATTACKER,
+            "dst_ip": HOME, "dst_port": 23, "message": format!("[WAN_LAN-D-10000] DESCR=\"x\" \
+                IN=eth8 OUT=br0 MAC=aa SRC={ATTACKER} DST={HOME} PROTO=TCP SPT=5000 DPT=23") }),
     ];
     logs.write("unifi", &connections).await.unwrap();
     let lookup = json!({ "_timestamp": time, "timestamp": "T", "action": "query",
@@ -293,12 +296,13 @@ async fn the_review_reads_a_real_openobserve() {
             .any(|test| test.rule_id == "review" && test.device == HOME)
     );
 
-    let expected = Blocked {
+    // One in each form that UniFi has.
+    let expected = ["3389", "23"].map(|port| Blocked {
         dst_ip: Some(HOME.into()),
-        dst_port: Some("3389".into()),
+        dst_port: Some(port.into()),
         protocol: Some("TCP".into()),
-    };
-    assert_eq!(logs.blocked(attacker, range, 10).await.unwrap(), [expected]);
+    });
+    assert_eq!(logs.blocked(attacker, range, 10).await.unwrap(), expected);
     let allowed = logs.allowed(attacker, range, 10).await.unwrap();
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0].dst_ip.as_deref(), Some(HOME));
@@ -310,6 +314,7 @@ async fn the_review_reads_a_real_openobserve() {
         let target = Target::parse(target).unwrap();
         let contacts = logs.contacts(&target, range, 10).await.unwrap();
         assert_eq!(contacts[0].device.as_deref(), Some(device));
+        assert_eq!(contacts[0].times, 1);
     }
     let lookups = logs
         .lookups_near(HOME.parse().unwrap(), time, MINUTE, 10)

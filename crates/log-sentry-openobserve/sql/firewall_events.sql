@@ -28,7 +28,7 @@ SELECT
     END AS dst_port,
     CASE
         WHEN log_type <> 'firewall' OR log_type IS NULL THEN 'denied'
-        WHEN re_match(message, '^[^=]*\[[^\]=]*-[DR]-[0-9]+\]') THEN 'denied'
+        WHEN re_match(message, {{dropped}}) THEN 'denied'
         ELSE 'allowed'
     END AS action
 FROM "unifi"
@@ -37,7 +37,7 @@ WHERE (
         -- Answers to mDNS and SSDP go to random ports, which looks like a scan
         -- if they are blocked.
         AND (
-            re_match(message, '^[^=]*\[[^\]=]*-[DR]-[0-9]+\]')
+            re_match(message, {{dropped}})
             AND (message LIKE '% PROTO=UDP SPT=5353 %' OR message LIKE '% PROTO=UDP SPT=1900 %')
         ) IS NOT TRUE
     )

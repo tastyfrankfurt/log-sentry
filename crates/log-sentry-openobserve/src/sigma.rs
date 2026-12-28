@@ -13,6 +13,8 @@ use rsigma_parser::{Detection, LogSource, SigmaString, SigmaValue};
 use serde_json::json;
 use thiserror::Error;
 
+use crate::sql::Param;
+
 /// How the fields in Sigma rules are named in each stream. A rule that uses any
 /// other field is skipped. Add a field only after checking it in real logs.
 const PIHOLE_FIELDS: Fields = &[
@@ -41,7 +43,7 @@ pub enum ConvertError {
 
 /// The search in `firewall_events.sql`.
 pub(crate) fn firewall_events() -> String {
-    one_line(FIREWALL_EVENTS)
+    one_line(FIREWALL_EVENTS).replace("{{dropped}}", &Param::DroppedPattern.to_string())
 }
 
 /// A search without its comments and line breaks.
