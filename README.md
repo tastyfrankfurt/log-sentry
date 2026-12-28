@@ -76,7 +76,7 @@ docker compose --profile rules run --rm --build rules rules update --dry-run
 docker compose --profile rules up -d rules
 ```
 
-Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com` and `www.spamhaus.org`. It sends no log data there.
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com`, `www.spamhaus.org`, `feeds.dshield.org`, `cinsscore.com` and `rules.emergingthreats.net`. It sends no log data there.
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
@@ -90,7 +90,7 @@ Run the other commands in the running container, for example `docker compose exe
 | Command | What it does |
 |---|---|
 | `rules update` | Updates now. Add `--dry-run` to only see the changes. |
-| `rules list` | Lists the installed rules and their IDs. |
+| `rules list` | Lists the installed rules and their IDs, and the lists of known bad addresses and domains. |
 | `rules rollback` | Restores the rules from before the last change and pauses updates. |
 | `rules resume` | Lets updates continue. |
 | `rules disable <id>`, `rules enable <id>` | Turns a rule off for good, or lets the next update add it again. |
@@ -115,15 +115,32 @@ log-sentry also downloads Microsoft's rules for network connections, [Network Se
 - **If the download fails**, the installed ones stay.
 - **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
 
-### Spamhaus DROP list
+### Lists of known bad addresses and domains
 
-The `rules` service downloads the [DROP list](https://www.spamhaus.org/drop/) by The Spamhaus Project once a day and compares it with the firewall logs once an hour. It lists networks that criminals control. The comparison happens on your computer, so no address from your logs is sent anywhere.
+The `rules` service downloads these lists once a day and compares them with your logs once an hour. The comparison happens on your computer, so nothing from your logs is sent anywhere. It only reports, and blocks nothing.
 
-- **High:** a connection with such a network that was allowed, in either direction.
-- **Medium:** a device on your network tried to reach one and was blocked.
+| Name | List | Compared with | Level |
+|---|---|---|---|
+| `spamhaus` | [DROP](https://www.spamhaus.org/drop/) by The Spamhaus Project: networks that criminals control | Firewall logs | High |
+| `dshield` | [Block list](https://www.dshield.org/feeds_doc.html) by the SANS Technology Institute, Internet Storm Center: the 20 networks that attacked the most targets in three days | Firewall logs | Medium |
+| `cins` | [CINS Army](https://cinsscore.com/) by Sentinel IPS: addresses that recently scanned or attacked others | Firewall logs | Medium |
+| `emerging-threats` | [Block list](https://rules.emergingthreats.net/) by Proofpoint Emerging Threats: a bundle that includes Spamhaus and DShield | Firewall logs | High |
+| `firehol` | [Level 1](https://iplists.firehol.org/?ipset=firehol_level1) by FireHOL: a bundle that includes Spamhaus and DShield | Firewall logs | High |
+| `hagezi` | [Threat intelligence feeds, medium](https://github.com/hagezi/dns-blocklists) by HaGeZi: domains for malware, scams and phishing | Pi-hole logs | Medium |
+
+- **Reported:** connections with a listed address that the firewall allowed, in either direction, and lookups of a listed domain or a name under it. A device that tried to reach a listed address and was blocked is always medium.
 - **Left out:** blocked attempts from the internet, because those happen all the time.
+- **One match for each connection**, even if several lists agree. It is named after the first list in the table, and the field `lists` in `sigma_alerts` has all of them.
+- **What the firewall has to log:** log-sentry only sees connections that a UniFi rule logs. To find a device that reaches a listed address, turn on logging for the rule that allows its internet traffic. Do the same for incoming traffic that you allow, such as port forwards. Domains need no firewall logging.
+- **Long lists cost little:** the lists never become part of a search. OpenObserve gets one search of the firewall logs and one of the Pi-hole logs an hour, whatever the length of the lists, and your firewall is not involved.
+- **Home networks:** FireHOL's list also has private addresses, because it is meant for the outside of a router. log-sentry leaves those out.
+- **Pi-hole may have blocked it:** a lookup is reported even if Pi-hole did not answer it, because the device still tried.
 
-If the download fails, it keeps the last list and tries again an hour later. `rules list` shows the date of the list. To turn it off, set `LOG_SENTRY_SPAMHAUS_DROP=false`.
+`rules list` shows the size and age of each list, and how many matches it had. That tells you what blocking with a list would do. If a download fails, or has an unexpected form, the last list stays in use and the next try is an hour later.
+
+To choose the lists, set `LOG_SENTRY_LISTS` to their names with commas in between, or leave it empty for none. Spamhaus has its own setting, `LOG_SENTRY_SPAMHAUS_DROP=false`.
+
+The lists belong to their publishers and have their own terms. DShield's file has a licence for non-commercial use.
 
 ### Test the rules
 
@@ -151,7 +168,7 @@ It exits with 0 only if every rule that it tested reacted. For a rule that faile
 - **Matches stay in `sigma_alerts`**, because OpenObserve can only delete whole periods. The hourly review leaves out matches that have the rule, device, target and time of a test. No rule ignores the container, so it is not a blind spot. Alerts from other checks, such as `ips_alert`, are still triaged.
 - **Scan rules** need connections that your firewall blocks and logs. Add `--blocked-address` with a private address that the container is not allowed to reach. It then tries 13 ports there and 13 addresses that start the same.
 - **The rule about DNS in the firewall log** needs `--outside-dns`, which sends about 1,050 packets to an address that is reserved for documentation. The `pihole_bypass` check will report that.
-- **Not tested:** rules that would need contact with a criminal's server, Microsoft's rules, which run once an hour or a day, and the Spamhaus list.
+- **Not tested:** rules that would need contact with a criminal's server, Microsoft's rules, which run once an hour or a day, and the lists of known bad addresses and domains. Some names that it looks up are on HaGeZi's list, so they can be reported as `hagezi_threats`.
 
 ### Review of the matches
 
@@ -291,6 +308,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
+| `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi` |
 | `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
 | `LOG_SENTRY_REPLAY_BLOCKED_ADDRESS` | none |
 | `LOG_SENTRY_REPLAY_OUTSIDE_DNS` | `false` |

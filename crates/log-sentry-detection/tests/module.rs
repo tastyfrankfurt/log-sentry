@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use log_sentry_detection::{
-    Archive, Connections, Details, DetectionModule, Level, Match, ModuleError, ModuleFuture,
-    Origin, Rule, RuleConverter, RuleFile, SentinelSearch, SigmaRequest, SigmaSearch, Sources,
-    UpdateError, Updater, UpdaterOptions, convert, kql,
+    Archive, Connections, Details, DetectionModule, Level, Lookups, Match, ModuleError,
+    ModuleFuture, Origin, Rule, RuleConverter, RuleFile, SentinelSearch, SigmaRequest, SigmaSearch,
+    Sources, UpdateError, Updater, UpdaterOptions, convert, kql,
 };
 use rsigma_parser::LogSource;
 use sentry_core::TimeRange;
@@ -94,6 +94,16 @@ impl DetectionModule for Memory {
     fn connections(&self, _: TimeRange, _: usize) -> ModuleFuture<'_, Connections> {
         Box::pin(async {
             Ok(Connections {
+                rows: Vec::new(),
+                truncated: false,
+                source_stream: "memory",
+            })
+        })
+    }
+
+    fn lookups(&self, _: TimeRange, _: usize) -> ModuleFuture<'_, Lookups> {
+        Box::pin(async {
+            Ok(Lookups {
                 rows: Vec::new(),
                 truncated: false,
                 source_stream: "memory",
