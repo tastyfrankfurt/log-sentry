@@ -7,8 +7,10 @@ use std::{
 
 use log_sentry_detection::{DELAY_MINUTES, INTERVAL_MINUTES, State};
 use log_sentry_openobserve::{ALERT_STREAM, pipeline_status, schedules};
+use log_sentry_openobserve::{
+    OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError,
+};
 use sentry_core::{REPLAY_STREAM, StateError, TimeRange, http::HttpError};
-use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{

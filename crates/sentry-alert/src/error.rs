@@ -1,8 +1,8 @@
 use std::{io, path::PathBuf};
 
+use log_sentry_openobserve::SearchError;
 use rumqttc::{ClientError, ConnectReturnCode, ConnectionError};
 use sentry_core::StateError;
-use sentry_detect::SearchError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

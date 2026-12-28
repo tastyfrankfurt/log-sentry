@@ -5,8 +5,8 @@ use std::{
     time::Duration,
 };
 
+use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{StateError, StateFile, TimeRange};
-use sentry_detect::{OpenObserveClient, SearchError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;

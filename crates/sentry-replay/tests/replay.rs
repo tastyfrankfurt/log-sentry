@@ -10,7 +10,7 @@ use std::{
 
 use log_sentry_detection::{Archive, Rule, RuleFile, RuleSet, State, convert};
 use log_sentry_openobserve::SqlConverter;
-use sentry_detect::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use sentry_replay::{Options, Outcome, Replay, ReplayError, Timing};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;

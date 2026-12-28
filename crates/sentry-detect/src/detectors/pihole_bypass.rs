@@ -1,12 +1,13 @@
 use std::net::IpAddr;
 
+use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
 use super::{MAX_CASE_LINES, one_line};
 use crate::{
-    Detector, DetectorFuture, OpenObserveClient, SearchError,
+    Detector, DetectorFuture,
     sql::{Param, render},
 };
 

@@ -13,7 +13,7 @@ use log_sentry_detection::{
     Sources, Updater, UpdaterOptions, known_lists,
 };
 use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
-use sentry_detect::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 

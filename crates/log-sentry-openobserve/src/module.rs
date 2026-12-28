@@ -1,3 +1,4 @@
+use crate::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use log_sentry_detection::{
     Connections, DetectionModule, INTERVAL_MINUTES, Lookups, Match, ModuleError, ModuleFuture,
     Origin, Rule, RuleConverter,
@@ -8,7 +9,6 @@ use sentry_core::{
     TimeRange,
     http::{HttpError, RetryPolicy},
 };
-use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;

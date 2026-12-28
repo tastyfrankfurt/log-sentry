@@ -1,10 +1,9 @@
 use std::{collections::BTreeMap, future::Future, path::Path, pin::Pin, time::Duration};
 
+use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{Case, StateError, StateFile, TimeRange};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
-
-use crate::{OpenObserveClient, SearchError};
 
 const FILE_NAME: &str = "detection.json";
 

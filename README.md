@@ -454,10 +454,11 @@ Outside tests, CI rejects `#[allow(...)]` and `#[expect(...)]`, so fix the findi
 
 The Docker image and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
 
-One test runs the SQL on a real OpenObserve. It writes made-up logs, so only use a throwaway instance. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run:
+Two tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a throwaway instance. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
 
 ```sh
 cargo test -p sentry-detect --test detectors -- --ignored
+cargo test -p log-sentry-openobserve --test real -- --ignored
 ```
 
 ### Detection modules
@@ -467,7 +468,7 @@ A detection module lets log-sentry run its rules in one kind of log store. OpenO
 | Crate | What it does |
 |---|---|
 | `log-sentry-detection` | Everything that does not depend on the log store: it downloads the rules, checks them, tries them on past logs, updates them and rolls them back. It also defines what a module has to do. |
-| `log-sentry-openobserve` | The module for OpenObserve. It turns rules into SQL, installs them as pipelines and stores the matches in `sigma_alerts`. |
+| `log-sentry-openobserve` | The module for OpenObserve. It turns rules into SQL, installs them as pipelines and stores the matches in `sigma_alerts`. It also has the client that the other crates search and write with. |
 
 A new module implements two traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, and `DetectionModule` installs and runs them. `crates/log-sentry-detection/tests/module.rs` has a small example. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
 

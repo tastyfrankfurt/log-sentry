@@ -12,11 +12,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+log-sentry-openobserve.workspace = true
 reqwest.workspace = true
 rumqttc.workspace = true
 secrecy.workspace = true
 sentry-core.workspace = true
-sentry-detect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

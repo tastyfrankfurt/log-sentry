@@ -2,10 +2,12 @@
 #![allow(clippy::unwrap_used)]
 
 use log_sentry_control::{Audit, AuditError, CONTROL_STREAM, Config};
+use log_sentry_openobserve::{
+    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+};
 use log_sentry_unifi::{UniFi, UniFiConfig};
 use log_sentry_unifi_sim::{Simulator, State};
 use sentry_core::http::RetryPolicy;
-use sentry_detect::{Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

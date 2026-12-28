@@ -11,9 +11,9 @@ use flate2::{Compression, write::GzEncoder};
 use log_sentry_detection::{
     Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert,
 };
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use log_sentry_openobserve::{OpenObserve, SqlConverter};
 use sentry_core::http::RetryPolicy;
-use sentry_detect::{Credentials, OpenObserveConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
@@ -65,7 +65,6 @@ fn archive(files: &[(String, String)]) -> Vec<u8> {
 #[derive(Default)]
 struct World {
     archive: Vec<u8>,
-    download_time: Duration,
     pipelines: Vec<Value>,
     /// Microsoft's files, by the end of their path.
     sentinel: Vec<(String, String)>,
@@ -76,6 +75,8 @@ struct World {
     searches: Vec<(&'static str, u16, Value)>,
     /// Pipelines with this text in the search are refused.
     refuse: Option<&'static str>,
+    /// How long a search takes.
+    delay: Duration,
 }
 
 impl World {
@@ -84,9 +85,7 @@ impl World {
         if path == "/sigma" {
             // The download must not carry the sign-in.
             assert!(!request.headers.contains_key("authorization"));
-            return ResponseTemplate::new(200)
-                .set_body_bytes(self.archive.clone())
-                .set_delay(self.download_time);
+            return ResponseTemplate::new(200).set_body_bytes(self.archive.clone());
         }
         let body: Value = request.body_json().unwrap_or_default();
         if path == "/commits" || path.starts_with("/files/") {
@@ -116,7 +115,9 @@ impl World {
                 .map_or((200, json!({ "hits": [] })), |(_, status, answer)| {
                     (*status, answer.clone())
                 });
-            return ResponseTemplate::new(status).set_body_json(answer);
+            return ResponseTemplate::new(status)
+                .set_body_json(answer)
+                .set_delay(self.delay);
         }
         if request.method.as_str() == "GET" {
             return ResponseTemplate::new(200).set_body_json(json!({ "list": self.pipelines }));
@@ -417,8 +418,15 @@ async fn a_disabled_rule_stays_off() {
     );
 }
 
+/// Waits until the update tries the rules on past logs.
+async fn trying(world: &Mutex<World>) {
+    while world.lock().unwrap().ranges.is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
-async fn an_update_keeps_what_other_commands_change_meanwhile() {
+async fn an_update_keeps_what_the_user_did_in_the_meantime() {
     let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
     setup.updater.update(NOW, false).await.unwrap();
     {
@@ -428,31 +436,52 @@ async fn an_update_keeps_what_other_commands_change_meanwhile() {
             rule(2, "high", "two"),
             rule(3, "high", "three"),
         ]);
-        world.download_time = Duration::from_millis(500);
+        world.ranges.clear();
+        world.delay = Duration::from_millis(300);
     }
-    let soon = Duration::from_millis(100);
 
-    let (report, ()) = tokio::join!(setup.updater.update(NOW, false), async {
-        tokio::time::sleep(soon).await;
-        setup.updater.disable(&id(1)).await.unwrap();
+    let (report, disabled) = tokio::join!(setup.updater.update(NOW, false), async {
+        trying(&setup.world).await;
+        setup.updater.disable(&id(1)).await
     });
+
+    disabled.unwrap();
     let report = report.unwrap();
-    assert_eq!((report.added.len(), report.removed.len()), (1, 0));
-    assert!(setup.updater.state().unwrap().disabled.contains(&id(1)));
+    assert_eq!(report.held_back.len(), 1);
+    assert_eq!(report.held_back[0].1, "you turned it off");
     assert_eq!(
         setup.world.lock().unwrap().installed(),
         [&name(2), &name(3)]
     );
-
-    let (result, ()) = tokio::join!(setup.updater.update(NOW, false), async {
-        tokio::time::sleep(soon).await;
-        setup.updater.rollback().await.unwrap();
-    });
-    assert!(matches!(result, Err(UpdateError::Paused)));
-    assert!(setup.updater.state().unwrap().paused);
-    assert_eq!(setup.world.lock().unwrap().installed(), [&name(2)]);
+    assert!(setup.updater.state().unwrap().disabled.contains(&id(1)));
 }
 
+#[tokio::test]
+async fn an_update_does_not_undo_a_rollback() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    setup.world.lock().unwrap().archive =
+        archive(&[rule(1, "high", "one"), rule(3, "high", "three")]);
+    setup.updater.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.ranges.clear();
+        world.delay = Duration::from_millis(300);
+    }
+
+    let (update, rollback) = tokio::join!(setup.updater.update(NOW, false), async {
+        trying(&setup.world).await;
+        setup.updater.rollback().await
+    });
+
+    rollback.unwrap();
+    assert!(matches!(update, Err(UpdateError::Paused)));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(2)]
+    );
+    assert!(setup.updater.state().unwrap().paused);
+}
 #[tokio::test]
 async fn an_installed_rule_that_matches_too_much_stays() {
     let setup = setup(&[rule(1, "medium", "first"), rule(2, "high", "two")]).await;
