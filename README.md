@@ -81,7 +81,8 @@ Use an OpenObserve user made for this. The open source OpenObserve has no roles,
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
 - **Blocked connections:** UniFi stores these as text that includes device names. If a device's name looks like one of the fields, its source is reported as `unclear`.
-- **Held back:** a rule that OpenObserve rejects, and a low or medium rule that matched more than 5 devices in the last 7 days.
+- **Held back:** a rule that OpenObserve rejects, and a new low or medium rule that matched more than 5 devices in the last 7 days.
+- **Still running, but matching a lot:** an installed rule that reaches that limit stays, because it could be seeing an attack that spreads. The update reports it and keeps the installed version. If it is only noise, turn it off with `rules disable`.
 - **Nothing changes** if the download fails, or if more than half of the rules would go away. If an install fails halfway, the earlier rules are put back.
 - **Turned off in OpenObserve:** a pipeline that you turn off there stays off.
 
@@ -133,7 +134,7 @@ The `rules` service downloads these lists once a day and compares them with your
 - **One match for each connection**, even if several lists agree. It is named after the first list in the table, and the field `lists` in `sigma_alerts` has all of them.
 - **What the firewall has to log:** log-sentry only sees connections that a UniFi rule logs. To find a device that reaches a listed address, turn on logging for the rule that allows its internet traffic. Do the same for incoming traffic that you allow, such as port forwards. Domains need no firewall logging.
 - **Long lists cost little:** the lists never become part of a search. OpenObserve gets one search of the firewall logs and one of the Pi-hole logs an hour, whatever the length of the lists, and your firewall is not involved.
-- **Home networks:** FireHOL's list also has private addresses, because it is meant for the outside of a router. log-sentry leaves those out.
+- **Home networks:** FireHOL's list also has private and reserved addresses, because it is meant for the outside of a router. log-sentry leaves those out.
 - **Pi-hole may have blocked it:** a lookup is reported even if Pi-hole did not answer it, because the device still tried.
 
 `rules list` shows the size and age of each list, and how many matches it had. That tells you what blocking with a list would do. If a download fails, or has an unexpected form, the last list stays in use and the next try is an hour later.
@@ -443,7 +444,7 @@ When the checks pass, CI tags `v<version>` and publishes a [release](https://git
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --exclude sentry-fuzz --all-targets --all-features --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 cargo audit
 cargo deny check
@@ -491,6 +492,7 @@ A control module lets log-sentry work with one kind of firewall. UniFi is the fi
 | `cef_field` | The parser for UniFi alerts never picks a value that a device could have forged. |
 | `detection` | Every check and the scanner, against a fake OpenObserve. Log text never changes a query, and one log row never looks like several. |
 | `model_server` | The model client copes with any answer from the model server. |
+| `known_bad_list` | A downloaded list never matches a home address, and never matches an address or name that is not on it. |
 | `sigma_rule`, `sentinel_rule` | Text in a downloaded rule never leaves its quotes in the SQL. |
 
 Every target also fails on a panic, an integer overflow or a hang.

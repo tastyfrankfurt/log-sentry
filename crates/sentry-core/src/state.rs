@@ -1,11 +1,17 @@
 use std::{
-    fs, io,
+    fs::{self, File, TryLockError},
+    io,
     marker::PhantomData,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
+use tracing::info;
+
+/// Between two tries to get a lock.
+const LOCK_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -16,6 +22,13 @@ pub enum StateError {
         path: PathBuf,
         source: serde_json::Error,
     },
+}
+
+/// Keeps other programs from changing a value. It ends when this is dropped,
+/// also if the program crashes.
+#[derive(Debug)]
+pub struct StateLock {
+    _file: File,
 }
 
 /// A small JSON file that keeps a value between runs.
@@ -53,6 +66,31 @@ impl<T: Default + Serialize + DeserializeOwned> StateFile<T> {
         fs::rename(&partial, &self.path).map_err(|source| self.io(source))
     }
 
+    /// Waits until no other program or task has the lock. Whoever changes the
+    /// value has to hold it from the read to the write, or a change that
+    /// someone else makes in between is lost. Reading alone does not need it.
+    pub async fn lock(&self) -> Result<StateLock, StateError> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir).map_err(|source| self.io(source))?;
+        }
+        let file =
+            File::create(self.path.with_extension("lock")).map_err(|source| self.io(source))?;
+        let mut waiting = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(StateLock { _file: file }),
+                Err(TryLockError::WouldBlock) => {
+                    if !waiting {
+                        info!(path = %self.path.display(), "waiting for another change to finish");
+                    }
+                    waiting = true;
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                Err(TryLockError::Error(source)) => return Err(self.io(source)),
+            }
+        }
+    }
+
     fn io(&self, source: io::Error) -> StateError {
         StateError::Io {
             path: self.path.clone(),
@@ -65,5 +103,22 @@ impl<T: Default + Serialize + DeserializeOwned> StateFile<T> {
             path: self.path.clone(),
             source,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_one_can_hold_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = [(); 2].map(|()| StateFile::<u32>::new(dir.path(), "x.json"));
+        let wait = LOCK_POLL * 3;
+
+        let held = first.lock().await.unwrap();
+        assert!(tokio::time::timeout(wait, second.lock()).await.is_err());
+        drop(held);
+        assert!(tokio::time::timeout(wait, second.lock()).await.is_ok());
     }
 }

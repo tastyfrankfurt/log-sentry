@@ -152,6 +152,12 @@ impl List {
         self.format == Format::Domains
     }
 
+    /// Reads the files into a form that can be searched. This is what happens to
+    /// a download, without the parts that need a network or a disk.
+    pub fn index(&self, files: &[String]) -> Result<Index, ListError> {
+        Ok(Index::new(self, self.parse(files)?))
+    }
+
     /// Reads the files. One with an unexpected form is refused as a whole.
     pub(crate) fn parse(&self, files: &[String]) -> Result<Entries, ListError> {
         let mut entries = Entries::default();
@@ -290,7 +296,10 @@ fn spamhaus(text: &str, entries: &mut Entries) -> Result<(), ListError> {
 
 /// A list in the form that it is searched in.
 #[derive(Debug)]
-pub(crate) enum Index {
+pub struct Index(Kind);
+
+#[derive(Debug)]
+enum Kind {
     Networks(Networks),
     Names(HashSet<String>),
 }
@@ -298,7 +307,8 @@ pub(crate) enum Index {
 impl Index {
     pub(crate) fn new(list: &List, entries: Entries) -> Self {
         if list.has_names() {
-            return Self::Names(entries.items.into_iter().map(|(name, _)| name).collect());
+            let names = entries.items.into_iter().map(|(name, _)| name).collect();
+            return Self(Kind::Names(names));
         }
         let mut networks = Networks::default();
         for (text, note) in entries.items {
@@ -307,12 +317,12 @@ impl Index {
                 networks.insert(network, shorten(&note));
             }
         }
-        Self::Networks(networks)
+        Self(Kind::Networks(networks))
     }
 
     /// The entry that an address belongs to, as text for a person.
-    pub(crate) fn find_address(&self, address: IpAddr) -> Option<String> {
-        let Self::Networks(networks) = self else {
+    pub fn find_address(&self, address: IpAddr) -> Option<String> {
+        let Kind::Networks(networks) = &self.0 else {
             return None;
         };
         let (network, note) = networks.find(address)?;
@@ -321,8 +331,8 @@ impl Index {
     }
 
     /// The listed domain that a name is, or is under.
-    pub(crate) fn find_name<'a>(&self, name: &'a str) -> Option<&'a str> {
-        let Self::Names(names) = self else {
+    pub fn find_name<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let Kind::Names(names) = &self.0 else {
             return None;
         };
         let mut rest = name;
@@ -394,9 +404,9 @@ mod tests {
     #[test]
     fn leaves_home_networks_out_of_firehol() {
         let text = "# FireHOL\n0.0.0.0/8\n10.0.0.0/8\r\n192.168.0.0/16\n203.0.113.0/24\n\
-                    198.51.100.7\n224.0.0.0/3\n";
+                    198.51.100.7\n224.0.0.0/3\n192.0.2.0/24\n";
         let entries = parse("firehol", text).unwrap();
-        assert_eq!((entries.items.len(), entries.local), (2, 4));
+        assert_eq!((entries.items.len(), entries.local), (2, 5));
         let index = Index::new(&list("firehol"), entries);
         let find = |address: &str| index.find_address(address.parse().unwrap());
         assert_eq!(find("192.168.1.5"), None);

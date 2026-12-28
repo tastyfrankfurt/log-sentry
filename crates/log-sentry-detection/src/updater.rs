@@ -110,10 +110,30 @@ pub struct Report {
     pub changed: Vec<Rule>,
     pub removed: Vec<Rule>,
     pub unchanged: usize,
-    /// Rules that failed on the logs or matched too much, with the reason.
+    /// Rules that are not installed, with the reason.
     pub held_back: Vec<(Rule, String)>,
+    /// Installed rules that now match too much, with the reason. They stay.
+    pub noisy: Vec<(Rule, String)>,
     /// Rules for these logs that cannot be used.
     pub skipped: Vec<Skipped>,
+}
+
+/// What to do with the rules of an update.
+#[derive(Debug, Default)]
+struct Choice {
+    /// To install, including the noisy ones.
+    rules: Vec<Rule>,
+    held_back: Vec<(Rule, String)>,
+    noisy: Vec<(Rule, String)>,
+}
+
+/// Why a rule did not pass the test on past logs.
+#[derive(Debug, Error)]
+enum Problem {
+    #[error("{0} rejects it: {1}")]
+    Rejected(&'static str, String),
+    #[error("it matched {0} devices in the past logs")]
+    Noisy(usize),
 }
 
 /// Where to download the rules.
@@ -166,7 +186,8 @@ impl Updater {
     }
 
     /// Lets updates continue after a rollback.
-    pub fn resume(&self) -> Result<(), StateError> {
+    pub async fn resume(&self) -> Result<(), StateError> {
+        let _lock = self.file.lock().await?;
         let mut state = self.file.read()?;
         state.paused = false;
         self.file.write(&state)
@@ -207,25 +228,49 @@ impl Updater {
                 }
             },
         };
-        let (rules, held_back) = self.choose(&state, conversion.rules, now).await?;
+        let Choice {
+            mut rules,
+            held_back,
+            noisy,
+        } = self.choose(&state, conversion.rules, now).await?;
+
+        // That took a while, so another command can have changed the state.
+        let _lock = if dry_run {
+            None
+        } else {
+            let lock = self.file.lock().await?;
+            let checked_at = state.sentinel_checked_at;
+            state = self.file.read()?;
+            if state.paused {
+                return Err(UpdateError::Paused);
+            }
+            state.sentinel_checked_at = checked_at;
+            state.updated_at = Some(now);
+            rules.retain(|rule| !state.disabled.contains(&rule.id));
+            Some(lock)
+        };
         let next = RuleSet {
             commit: archive.commit,
             sentinel_commit,
             rules,
         };
-        let report = compare(&state.installed, &next, held_back, conversion.skipped);
+        let report = Report {
+            held_back,
+            noisy,
+            skipped: conversion.skipped,
+            ..compare(&state.installed, &next)
+        };
         if dry_run {
             check_count(&state.installed, &next)?;
-            return Ok(report);
+        } else {
+            self.apply(state, next).await?;
         }
-        state.updated_at = Some(now);
-        self.apply(state, next).await?;
         Ok(report)
     }
 
     /// Updates only Microsoft's rules. Returns `None` if there is nothing new.
     pub async fn update_sentinel(&self, now: i64) -> Result<Option<Report>, UpdateError> {
-        let mut state = self.file.read()?;
+        let state = self.file.read()?;
         let Some(sentinel) = &self.sources.sentinel else {
             return Ok(None);
         };
@@ -234,45 +279,71 @@ impl Updater {
         }
         let commit = sentinel.commit(&self.options.retry).await?;
         if state.installed.sentinel_commit.as_ref() == Some(&commit) {
+            let _lock = self.file.lock().await?;
+            let mut state = self.file.read()?;
             state.sentinel_checked_at = Some(now);
             self.file.write(&state)?;
             return Ok(None);
         }
         let files = sentinel.files_of(&commit, &self.options.retry).await?;
         let (rules, skipped) = convert_sentinel(&commit, &files, self.module.converter());
-        let (new, held_back) = self.choose(&state, rules, now).await?;
+        let choice = self.choose(&state, rules, now).await?;
+
+        // That took a while, so another command can have changed the state.
+        let _lock = self.file.lock().await?;
+        let mut state = self.file.read()?;
+        if state.paused {
+            return Err(UpdateError::Paused);
+        }
+        state.sentinel_checked_at = Some(now);
         let mut next = state.installed.clone();
         next.sentinel_commit = Some(commit);
         next.rules.retain(|rule| rule.origin != Origin::Sentinel);
-        next.rules.extend(new);
-        let report = compare(&state.installed, &next, held_back, skipped);
-        state.sentinel_checked_at = Some(now);
+        next.rules.extend(choice.rules);
+        next.rules.retain(|rule| !state.disabled.contains(&rule.id));
+        let report = Report {
+            held_back: choice.held_back,
+            noisy: choice.noisy,
+            skipped,
+            ..compare(&state.installed, &next)
+        };
         self.apply(state, next).await?;
         Ok(Some(report))
     }
 
-    /// Splits rules into those to install, and those to hold back and why.
+    /// Decides which rules to install.
     async fn choose(
         &self,
         state: &State,
         candidates: Vec<Rule>,
         now: i64,
-    ) -> Result<(Vec<Rule>, Vec<(Rule, String)>), UpdateError> {
-        let mut held_back = Vec::new();
-        let mut rules = Vec::new();
+    ) -> Result<Choice, UpdateError> {
+        let mut choice = Choice::default();
         for rule in candidates {
             if state.disabled.contains(&rule.id) {
-                held_back.push((rule, "you turned it off".into()));
-            } else if let Some(reason) = self.problem(&rule, now).await? {
-                held_back.push((rule, reason));
-            } else {
-                rules.push(rule);
+                choice.held_back.push((rule, "you turned it off".into()));
+                continue;
+            }
+            let Some(problem) = self.problem(&rule, now).await? else {
+                choice.rules.push(rule);
+                continue;
+            };
+            let mut installed = state.installed.rules.iter();
+            match installed.find(|old| old.id == rule.id) {
+                // It could be seeing an attack that spreads. The installed
+                // version stays, because the new one may be what is wrong.
+                Some(old) if matches!(problem, Problem::Noisy(_)) => {
+                    choice.noisy.push((old.clone(), problem.to_string()));
+                    choice.rules.push(old.clone());
+                }
+                _ => choice.held_back.push((rule, problem.to_string())),
             }
         }
-        Ok((rules, held_back))
+        Ok(choice)
     }
 
-    /// Installs a set and remembers the one before it.
+    /// Installs a set and remembers the one before it. The caller has to hold
+    /// the lock, and to have read `state` since it got it.
     async fn apply(&self, mut state: State, next: RuleSet) -> Result<(), UpdateError> {
         check_count(&state.installed, &next)?;
         self.replace(&state.installed, &next).await?;
@@ -288,6 +359,7 @@ impl Updater {
     /// Restores the set before the current one and pauses updates, because the
     /// next one would bring the same rules back.
     pub async fn rollback(&self) -> Result<RuleSet, UpdateError> {
+        let _lock = self.file.lock().await?;
         let mut state = self.file.read()?;
         let mut target = state.previous.pop().ok_or(UpdateError::NoPrevious)?;
         target
@@ -302,6 +374,7 @@ impl Updater {
 
     /// Removes a rule and keeps later updates from adding it again.
     pub async fn disable(&self, id: &str) -> Result<(), UpdateError> {
+        let _lock = self.file.lock().await?;
         let mut state = self.file.read()?;
         let mut target = state.installed.clone();
         target.rules.retain(|rule| rule.id != id);
@@ -312,7 +385,8 @@ impl Updater {
     }
 
     /// Lets the next update add the rule again. Returns whether it was off.
-    pub fn enable(&self, id: &str) -> Result<bool, StateError> {
+    pub async fn enable(&self, id: &str) -> Result<bool, StateError> {
+        let _lock = self.file.lock().await?;
         let mut state = self.file.read()?;
         let was_off = state.disabled.remove(id);
         self.file.write(&state)?;
@@ -320,16 +394,13 @@ impl Updater {
     }
 
     /// Tries a rule on past logs. Returns why it cannot be used, if so.
-    async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<String>, UpdateError> {
+    async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<Problem>, UpdateError> {
         let mut devices = BTreeSet::new();
         for range in self.test_ranges(rule, now) {
             let found = match self.module.search(rule, range, MAX_TEST_ROWS).await {
                 Ok(found) => found,
                 Err(ModuleError::Rejected(message)) => {
-                    return Ok(Some(format!(
-                        "{} rejects it: {message}",
-                        self.module.name()
-                    )));
+                    return Ok(Some(Problem::Rejected(self.module.name(), message)));
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -341,10 +412,7 @@ impl Updater {
         // A serious rule is never held back for this. If it matches many
         // devices, that may be the attack.
         if rule.level <= Level::Medium && devices.len() > self.options.max_devices {
-            return Ok(Some(format!(
-                "it matched {} devices in the past logs",
-                devices.len()
-            )));
+            return Ok(Some(Problem::Noisy(devices.len())));
         }
         Ok(None)
     }
@@ -399,12 +467,7 @@ fn micros(duration: Duration) -> i64 {
     i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
 }
 
-fn compare(
-    old: &RuleSet,
-    new: &RuleSet,
-    held_back: Vec<(Rule, String)>,
-    skipped: Vec<Skipped>,
-) -> Report {
+fn compare(old: &RuleSet, new: &RuleSet) -> Report {
     let mut before: BTreeMap<&str, &Rule> = old
         .rules
         .iter()
@@ -417,8 +480,9 @@ fn compare(
         changed: Vec::new(),
         removed: Vec::new(),
         unchanged: 0,
-        held_back,
-        skipped,
+        held_back: Vec::new(),
+        noisy: Vec::new(),
+        skipped: Vec::new(),
     };
     for rule in &new.rules {
         match before.remove(rule.id.as_str()) {

@@ -138,7 +138,7 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
             ))?;
         }
         RulesCommand::Resume => {
-            updater.resume()?;
+            updater.resume().await?;
             print("Updates continue.")?;
         }
         RulesCommand::Disable { id } => {
@@ -153,7 +153,7 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         }
         RulesCommand::Enable { id } => {
             ensure!(
-                updater.enable(&id.to_ascii_lowercase())?,
+                updater.enable(&id.to_ascii_lowercase()).await?,
                 "you have not turned off a rule with the id {id}"
             );
             print("The next update can add the rule again.")?;
@@ -309,6 +309,13 @@ fn describe(report: &Report, dry_run: bool) -> String {
         lines.extend(rules.iter().map(line));
     }
     lines.push(format!("unchanged: {}", report.unchanged));
+    lines.push(format!(
+        "still running, but matching a lot: {}",
+        report.noisy.len()
+    ));
+    for (rule, reason) in &report.noisy {
+        lines.push(format!("{}: {reason}", line(rule)));
+    }
     lines.push(format!("held back: {}", report.held_back.len()));
     for (rule, reason) in &report.held_back {
         lines.push(format!("{}: {reason}", line(rule)));

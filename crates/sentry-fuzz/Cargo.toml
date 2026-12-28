@@ -45,6 +45,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "known_bad_list"
+path = "fuzz_targets/known_bad_list.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "model_server"
 path = "fuzz_targets/model_server.rs"
 test = false

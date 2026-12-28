@@ -65,6 +65,7 @@ fn archive(files: &[(String, String)]) -> Vec<u8> {
 #[derive(Default)]
 struct World {
     archive: Vec<u8>,
+    download_time: Duration,
     pipelines: Vec<Value>,
     /// Microsoft's files, by the end of their path.
     sentinel: Vec<(String, String)>,
@@ -83,7 +84,9 @@ impl World {
         if path == "/sigma" {
             // The download must not carry the sign-in.
             assert!(!request.headers.contains_key("authorization"));
-            return ResponseTemplate::new(200).set_body_bytes(self.archive.clone());
+            return ResponseTemplate::new(200)
+                .set_body_bytes(self.archive.clone())
+                .set_delay(self.download_time);
         }
         let body: Value = request.body_json().unwrap_or_default();
         if path == "/commits" || path.starts_with("/files/") {
@@ -388,7 +391,7 @@ async fn a_rollback_lasts_until_updates_resume() {
         Err(UpdateError::Paused)
     ));
 
-    setup.updater.resume().unwrap();
+    setup.updater.resume().await.unwrap();
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(
         setup.world.lock().unwrap().installed(),
@@ -406,11 +409,87 @@ async fn a_disabled_rule_stays_off() {
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(setup.world.lock().unwrap().installed(), [&name(2)]);
 
-    assert!(setup.updater.enable(&id(1)).unwrap());
+    assert!(setup.updater.enable(&id(1)).await.unwrap());
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(
         setup.world.lock().unwrap().installed(),
         [&name(1), &name(2)]
+    );
+}
+
+#[tokio::test]
+async fn an_update_keeps_what_other_commands_change_meanwhile() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.archive = archive(&[
+            rule(1, "high", "one"),
+            rule(2, "high", "two"),
+            rule(3, "high", "three"),
+        ]);
+        world.download_time = Duration::from_millis(500);
+    }
+    let soon = Duration::from_millis(100);
+
+    let (report, ()) = tokio::join!(setup.updater.update(NOW, false), async {
+        tokio::time::sleep(soon).await;
+        setup.updater.disable(&id(1)).await.unwrap();
+    });
+    let report = report.unwrap();
+    assert_eq!((report.added.len(), report.removed.len()), (1, 0));
+    assert!(setup.updater.state().unwrap().disabled.contains(&id(1)));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(2), &name(3)]
+    );
+
+    let (result, ()) = tokio::join!(setup.updater.update(NOW, false), async {
+        tokio::time::sleep(soon).await;
+        setup.updater.rollback().await.unwrap();
+    });
+    assert!(matches!(result, Err(UpdateError::Paused)));
+    assert!(setup.updater.state().unwrap().paused);
+    assert_eq!(setup.world.lock().unwrap().installed(), [&name(2)]);
+}
+
+#[tokio::test]
+async fn an_installed_rule_that_matches_too_much_stays() {
+    let setup = setup(&[rule(1, "medium", "first"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    let devices: Vec<Value> = (0..6)
+        .map(|n| json!({ "device": format!("192.168.1.{n}") }))
+        .collect();
+    let hits = json!({ "hits": devices });
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.searches = vec![("first", 200, hits.clone()), ("second", 200, hits)];
+        world.changes.clear();
+    }
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.unchanged, report.held_back.len()), (2, 0));
+    assert_eq!(report.noisy[0].0.id, id(1));
+    assert_eq!(report.noisy[0].1, "it matched 6 devices in the past logs");
+
+    // A new version that matches too much does not replace it.
+    setup.world.lock().unwrap().archive =
+        archive(&[rule(1, "medium", "second"), rule(2, "high", "two")]);
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.unchanged, report.noisy.len()), (2, 1));
+
+    // One that OpenObserve rejects cannot stay.
+    setup.world.lock().unwrap().searches = vec![("second", 400, json!({ "message": "no" }))];
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.removed.len(), report.held_back.len()), (1, 1));
+    assert!(
+        setup
+            .world
+            .lock()
+            .unwrap()
+            .changes
+            .iter()
+            .all(|c| c.starts_with("delete"))
     );
 }
 

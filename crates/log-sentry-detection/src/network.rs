@@ -6,13 +6,15 @@ use std::{
 
 /// Addresses that are never on the internet. Some lists have them, because they
 /// are meant for the outside of a router. Here they would match home devices.
-const LOCAL: [(IpAddr, u8); 14] = [
+const LOCAL: [(IpAddr, u8); 15] = [
     (v4(0, 0), 8),
     (v4(10, 0), 8),
     (v4(100, 64), 10),
     (v4(127, 0), 8),
     (v4(169, 254), 16),
     (v4(172, 16), 12),
+    // Only for documentation. "sentry-cli replay" sends its DNS packets there.
+    (IpAddr::V4(Ipv4Addr::new(192, 0, 2, 0)), 24),
     (v4(192, 168), 16),
     (v4(224, 0), 3),
     (v6(0), 8),
