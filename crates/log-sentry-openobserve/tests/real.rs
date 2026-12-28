@@ -151,8 +151,11 @@ async fn rules_run_in_a_real_openobserve() {
         .iter()
         .map(|row| (row["direction"].as_str(), row["result"].as_str()))
         .collect();
-    let outgoing = |result| (Some("Outbound"), Some(result));
-    assert_eq!(results, [outgoing("Failure"), outgoing("Success")]);
+    // Another test can have written more to the same OpenObserve.
+    for result in ["Failure", "Success"] {
+        let expected = (Some("Outbound"), Some(result));
+        assert!(results.contains(&expected), "{results:?}");
+    }
 
     let broken = Rule {
         search: "SELECT nothing FROM \"pihole\"".into(),
