@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ALLOWED: &str = "192.0.2.53";
-const QUERIES: [&str; 11] = [
+/// Goes in place of `{{lookups}}`, on one line.
+const DIRECT_LOOKUPS: &str = include_str!("../../log-sentry-openobserve/sql/direct_lookups.sql");
+const QUERIES: [&str; 13] = [
     include_str!("../../log-sentry-openobserve/sql/ips_alerts.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_addresses.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_dns.sql"),
@@ -34,6 +36,8 @@ const QUERIES: [&str; 11] = [
     include_str!("../../log-sentry-openobserve/sql/device_firewall.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_blocked.sql"),
     include_str!("../../log-sentry-openobserve/sql/replay_tests.sql"),
+    include_str!("../../log-sentry-openobserve/sql/direct_devices.sql"),
+    include_str!("../../log-sentry-openobserve/sql/blocked_names.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -49,6 +53,8 @@ struct Input {
     matches: Answer<Match>,
     tests: Answer<RuleTest>,
     seen: Answer<Seen>,
+    direct: Answer<Direct>,
+    blocked: Answer<Dns>,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -100,6 +106,14 @@ struct Dns {
     qtype: String,
     queries: u64,
     first_seen: String,
+}
+
+/// A lookup that skipped Pi-hole.
+#[derive(Debug, Arbitrary)]
+struct Direct {
+    device: Field,
+    dns: Dns,
+    last_seen: i64,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -246,6 +260,18 @@ impl Row for Dns {
     }
 }
 
+impl Row for Direct {
+    fn json(&self) -> Value {
+        json!({
+            "device": self.device.text(),
+            "domain": self.dns.domain,
+            "qtype": self.dns.qtype,
+            "queries": self.dns.queries,
+            "last_seen": self.last_seen,
+        })
+    }
+}
+
 impl Row for Device {
     fn json(&self) -> Value {
         json!({ "src_ip": self.src_ip.text(), "last_seen": self.last_seen })
@@ -301,12 +327,17 @@ impl Row for Seen {
 /// values it has to be the same as the file, and each value has to be a number
 /// or a quoted address.
 fn identify(sql: &str) -> Option<usize> {
+    let lookups: Vec<&str> = DIRECT_LOOKUPS
+        .lines()
+        .filter(|line| !line.starts_with("--"))
+        .collect();
+    let lookups = lookups.join(" ");
     QUERIES.iter().position(|template| {
         let template: Vec<&str> = template
             .lines()
             .filter(|line| !line.starts_with("--"))
             .collect();
-        let template = template.join("\n");
+        let template = template.join("\n").replace("{{lookups}}", &lookups);
         let mut pieces = template.split("{{");
         let Some(mut rest) = pieces.next().and_then(|start| sql.strip_prefix(start)) else {
             return false;
@@ -425,6 +456,8 @@ fuzz_target!(|input: Input| {
             Some(6..=8) => input.seen.reply(),
             Some(9) => input.lines.reply(),
             Some(10) => input.tests.reply(),
+            Some(11) => input.direct.reply(),
+            Some(12) => input.blocked.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());
