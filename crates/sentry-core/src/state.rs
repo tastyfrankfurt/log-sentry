@@ -1,11 +1,15 @@
 use std::{
-    fs, io,
+    fs::{self, TryLockError},
+    io,
     marker::PhantomData,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
+
+const LOCK_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
 pub enum StateError {
@@ -64,6 +68,33 @@ impl<T: Default + Serialize + DeserializeOwned> StateFile<T> {
         StateError::Parse {
             path: self.path.clone(),
             source,
+        }
+    }
+}
+
+/// Lets one program at a time change a state file, for as long as this exists.
+#[derive(Debug)]
+pub struct StateLock {
+    // The system releases the lock when this closes, also after a crash.
+    _file: fs::File,
+}
+
+impl StateLock {
+    /// Waits until no other program has the lock.
+    pub async fn acquire(state_dir: &Path, name: &str) -> Result<Self, StateError> {
+        let path = state_dir.join(name);
+        let failed = |source| StateError::Io {
+            path: path.clone(),
+            source,
+        };
+        fs::create_dir_all(state_dir).map_err(failed)?;
+        let file = fs::File::create(&path).map_err(failed)?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(TryLockError::WouldBlock) => tokio::time::sleep(LOCK_POLL).await,
+                Err(TryLockError::Error(source)) => return Err(failed(source)),
+            }
         }
     }
 }

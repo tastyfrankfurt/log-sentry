@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, time::Duration};
 
+use crate::{Credentials, OpenObserveConfig};
 use log_sentry_detection::{DELAY_MINUTES, Origin, Rule};
 use reqwest::{Method, RequestBuilder, Url};
 use secrecy::ExposeSecret;
 use sentry_core::http::{self, HttpError, RetryPolicy, read_json, send};
-use sentry_detect::{Credentials, OpenObserveConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

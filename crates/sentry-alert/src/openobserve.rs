@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sentry_detect::OpenObserveClient;
+use log_sentry_openobserve::OpenObserveClient;
 use serde_json::Value;
 
 use crate::{Alert, AlertError, Output, OutputFuture};

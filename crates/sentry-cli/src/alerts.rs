@@ -2,12 +2,12 @@ use std::path::Path;
 
 use anyhow::bail;
 use clap::Args;
+use log_sentry_openobserve::OpenObserveClient;
 use sentry_alert::{
     Alert, AlertKind, Dispatcher, FileOutput, MqttConfig, MqttOptions, MqttOutput, Output,
     StreamOutput,
 };
 use sentry_core::Case;
-use sentry_detect::OpenObserveClient;
 use sentry_triage::Triage;
 
 use crate::secret;

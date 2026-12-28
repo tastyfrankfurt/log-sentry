@@ -11,9 +11,11 @@ use std::{
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use log_sentry_openobserve::{
+    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+};
 use sentry_detect::{
-    Credentials, Detector, IpsAlert, MAX_CASE_LINES, OpenObserveClient, OpenObserveConfig,
-    OpenObserveOptions, PiholeBypass, ScanOptions, Scanner, SigmaMatch,
+    Detector, IpsAlert, MAX_CASE_LINES, PiholeBypass, ScanOptions, Scanner, SigmaMatch,
 };
 use sentry_fuzz::{Harness, RETRY, Reply, Request, Status, TIMEOUT};
 use serde_json::{Value, json};

@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Context;
 use clap::Args;
-use sentry_detect::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use sentry_replay::{Options, Plan, Replay, Step, Timing};
 
 use crate::{
