@@ -27,7 +27,7 @@
 
 | Stream | Contents |
 |---|---|
-| `unifi`, `pihole` | The logs. log-sentry only reads them |
+| `unifi`, `pihole`, `unbound` | The logs. log-sentry only reads them |
 | `sigma_alerts` | Matches of rules and lists |
 | `llm_triage` | The full result of every case |
 | `log_sentry_control` | Decisions of audit mode |

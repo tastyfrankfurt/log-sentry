@@ -36,6 +36,18 @@ pub trait CheckLogs: ReviewLogs {
         range: TimeRange,
         limit: usize,
     ) -> ModuleFuture<'_, Vec<String>>;
+
+    /// What home devices asked the network's own resolver, such as Unbound,
+    /// without going through the DNS filter in front of it. The latest come
+    /// first. Lookups from an address in `allowed` are left out, which is how
+    /// those that went through the filter look. There are none if the store has
+    /// no logs of such a resolver.
+    fn direct_lookups<'a>(
+        &'a self,
+        allowed: &'a [IpAddr],
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'a, Found<DirectLookup>>;
 }
 
 /// An alert from an intrusion detection system.
@@ -60,6 +72,21 @@ pub struct IntrusionAlert {
 pub struct DnsSender {
     pub device: IpAddr,
     pub last_seen: i64,
+}
+
+/// A name that a device looked up without the DNS filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectLookup {
+    pub device: IpAddr,
+    /// As it is in the log, without a dot at the end.
+    pub domain: String,
+    /// The type of record, such as `A`.
+    pub qtype: String,
+    pub queries: u64,
+    pub last_seen: i64,
+    /// Whether the DNS filter blocked this name for any device, in `range` or
+    /// up to a day before it.
+    pub blocked: bool,
 }
 
 /// A MAC address in lower case, such as `02:00:5e:00:53:01`.

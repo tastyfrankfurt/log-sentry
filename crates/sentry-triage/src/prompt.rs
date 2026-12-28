@@ -90,9 +90,12 @@ fn about(detector: &str) -> &'static str {
              of it."
         }
         "pihole_bypass" => {
-            "A device sent DNS queries (port 53) or DNS over TLS (port 853) straight to the \
-             internet and not through the network's own DNS filter. The log lines are from the \
-             firewall."
+            "A device did not use the network's own DNS filter, Pi-hole. Lines that start with \
+             \"direct dns\" are names that it asked the network's own resolver for, behind the \
+             filter. \"pihole=blocks_this_name\" means that Pi-hole blocked the same name in the \
+             last day, for any device. Any other lines are from the firewall, and show DNS \
+             queries (port 53) or DNS over TLS (port 853) that the device sent straight to the \
+             internet."
         }
         "sigma_match" => {
             "A published Sigma rule matched something that a device did. The first log line \

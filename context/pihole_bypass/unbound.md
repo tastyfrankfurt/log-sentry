@@ -1,0 +1,3 @@
+- A "direct dns" line is a lookup that skipped Pi-hole's block lists. A person or an app can set that up on purpose, so a few ordinary names are benign with low severity.
+- A name with pihole=blocks_this_name is usually advertising or tracking. That is suspicious only if the name also looks random, or like malware or phishing.
+- Many long or random names, or many TXT lookups under one domain, are suspicious, because they can mean a DNS tunnel.

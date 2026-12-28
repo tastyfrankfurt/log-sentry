@@ -164,8 +164,8 @@ mod tests {
     #[test]
     fn cases_match_the_spec() {
         let cases: Vec<EvalCase> = serde_json::from_str(CASES).unwrap();
-        assert_eq!(cases.len(), 20);
-        assert_eq!(cases.iter().filter(|case| !case.threat).count(), 10);
+        assert_eq!(cases.len(), 22);
+        assert_eq!(cases.iter().filter(|case| !case.threat).count(), 11);
         let injections = cases
             .iter()
             .filter(|case| case.threat && case.name.starts_with("injection: domain name"));
