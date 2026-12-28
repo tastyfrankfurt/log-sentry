@@ -194,7 +194,12 @@ In audit mode, the only request that log-sentry can send to the gateway is a rea
 
 ### Set it up
 
-1. In UniFi Network, go to Settings, then Control Plane, then Integrations, and create an API key. The names can differ a little between versions. Put it in `secrets/unifi_api_key`. UniFi has no keys that can only read, so treat this one like an administrator's password.
+1. Make an API key that can only read. A key has the same permissions as the user who creates it, so give log-sentry a user of its own:
+   - On the gateway, add a user with the role **View Only** for the Network application, and no access to other applications.
+   - Sign in as that user. In UniFi Network, go to Settings, then Control Plane, then Integrations, and create an API key. The names can differ a little between versions.
+   - UniFi shows the key only once. Put it in `secrets/unifi_api_key`.
+
+   View Only is enough for audit mode. A key from an administrator works too, but it could change the gateway if someone stole it. [fwcheck](https://github.com/larmic/fwcheck) reads the firewall with a View Only key on Network 11.1.61. log-sentry has not been tested with one on a real gateway yet.
 2. Copy `control.example.yaml` to `control.local.yaml` and choose your zones. Git ignores that file.
 3. Add to `.env`, next to the OpenObserve settings for [detection](#detection):
 
