@@ -1,6 +1,6 @@
 use log_sentry_detection::{
-    Connections, DetectionModule, INTERVAL_MINUTES, Match, ModuleError, ModuleFuture, Origin, Rule,
-    RuleConverter,
+    Connections, DetectionModule, INTERVAL_MINUTES, Lookups, Match, ModuleError, ModuleFuture,
+    Origin, Rule, RuleConverter,
 };
 use reqwest::StatusCode;
 use rsigma_convert::backends::postgres::string_literal;
@@ -9,6 +9,7 @@ use sentry_core::{
     http::{HttpError, RetryPolicy},
 };
 use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -22,6 +23,7 @@ use crate::{
 /// Where OpenObserve stores the matches.
 pub const ALERT_STREAM: &str = "sigma_alerts";
 const CONNECTIONS_SQL: &str = include_str!("../sql/connections.sql");
+const LOOKUPS_SQL: &str = include_str!("../sql/lookups.sql");
 
 #[derive(Debug, Error)]
 pub enum OpenObserveError {
@@ -50,6 +52,22 @@ impl OpenObserve {
             pipelines: Pipelines::new(config, retry)?,
             converter: SqlConverter::new()?,
         })
+    }
+
+    /// The rows, and whether there were more than the limit allowed.
+    async fn rows<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<(Vec<T>, bool), ModuleError> {
+        let found = match self.logs.search(sql, range, limit).await {
+            // Not everyone has both a UniFi firewall and a Pi-hole.
+            Err(error) if error.is_missing_stream() => return Ok((Vec::new(), false)),
+            found => found.map_err(ModuleError::other)?,
+        };
+        let truncated = found.truncated;
+        Ok((found.parse().map_err(ModuleError::other)?, truncated))
     }
 }
 
@@ -116,15 +134,22 @@ impl DetectionModule for OpenObserve {
             let sql = one_line(CONNECTIONS_SQL)
                 .replace("{{private}}", &string_literal(PRIVATE))
                 .replace("{{events}}", &firewall_events());
-            let found = self
-                .logs
-                .search(&sql, range, limit)
-                .await
-                .map_err(ModuleError::other)?;
+            let (rows, truncated) = self.rows(&sql, range, limit).await?;
             Ok(Connections {
-                truncated: found.truncated,
-                rows: found.parse().map_err(ModuleError::other)?,
+                rows,
+                truncated,
                 source_stream: Stream::Unifi.name(),
+            })
+        })
+    }
+
+    fn lookups(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Lookups> {
+        Box::pin(async move {
+            let (rows, truncated) = self.rows(&one_line(LOOKUPS_SQL), range, limit).await?;
+            Ok(Lookups {
+                rows,
+                truncated,
+                source_stream: Stream::Pihole.name(),
             })
         })
     }

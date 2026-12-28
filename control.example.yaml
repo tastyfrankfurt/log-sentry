@@ -1,0 +1,22 @@
+# Which matches with the lists of known bad addresses the firewall should block.
+# Copy this file to control.local.yaml. The README explains every setting.
+
+# "audit" only records what would be blocked. It is the only mode so far.
+mode: audit
+
+# The lists that would block. The rules service has to use them too.
+lists: [spamhaus, dshield, emerging-threats, firehol]
+
+# Where the rules go among your own: before, after, or the ID of a rule, such
+# as 10005, to go just before that one.
+position: before
+
+# The zones to protect, by their names in UniFi. Other zones are left alone.
+zones:
+  Internal:
+    directions: [outgoing, incoming]
+    # Never blocked in this zone: devices, or addresses and names on the internet.
+    safe: []
+
+# Never blocked in any zone.
+safe: []
