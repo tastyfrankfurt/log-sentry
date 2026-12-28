@@ -90,11 +90,15 @@ impl RetryPolicy {
 /// A client that only ever talks to the server it is given, because requests
 /// can hold log data and credentials.
 pub fn client(connect_timeout: Duration) -> Result<reqwest::Client, HttpError> {
-    Ok(reqwest::Client::builder()
+    Ok(builder(connect_timeout).build()?)
+}
+
+/// The same, for a client that needs more settings.
+pub fn builder(connect_timeout: Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .redirect(redirect::Policy::none())
         .no_proxy()
-        .build()?)
 }
 
 /// Checks a server's base URL and makes it safe to use with [`Url::join`].

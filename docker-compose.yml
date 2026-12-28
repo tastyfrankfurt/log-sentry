@@ -86,6 +86,8 @@ services:
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
       LOG_SENTRY_SENTINEL_RULES: ${LOG_SENTRY_SENTINEL_RULES:-true}
       LOG_SENTRY_SPAMHAUS_DROP: ${LOG_SENTRY_SPAMHAUS_DROP:-true}
+      # Can be empty, for none of these lists.
+      LOG_SENTRY_LISTS: ${LOG_SENTRY_LISTS-dshield,cins,emerging-threats,firehol,hagezi}
       OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
       OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
     secrets: [openobserve_rules_password]
@@ -93,6 +95,41 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - rules:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Records what the firewall should block. It only reads from the firewall, and
+  # changes nothing on it.
+  control:
+    profiles: ["control"]
+    build: .
+    image: log-sentry:local
+    restart: unless-stopped
+    command: ["control", "audit"]
+    environment:
+      LOG_SENTRY_STATE_DIR: /state
+      LOG_SENTRY_CONTROL_CONFIG: /control.yaml
+      OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
+      OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
+      OPENOBSERVE_USER: ${OPENOBSERVE_USER:-}
+      OPENOBSERVE_PASSWORD_FILE: /run/secrets/openobserve_password
+      UNIFI_URL: ${UNIFI_URL:-}
+      UNIFI_SITE: ${UNIFI_SITE:-}
+      UNIFI_CERT_SHA256: ${UNIFI_CERT_SHA256:-}
+      UNIFI_API_KEY_FILE: /run/secrets/unifi_api_key
+    secrets: [openobserve_password, unifi_api_key]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - control:/state
+      # Read again for each run.
+      - type: bind
+        source: ${LOG_SENTRY_CONTROL_CONFIG:-./control.local.yaml}
+        target: /control.yaml
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -140,6 +177,8 @@ secrets:
     file: ./secrets/openobserve_password
   openobserve_rules_password:
     file: ./secrets/openobserve_rules_password
+  unifi_api_key:
+    file: ./secrets/unifi_api_key
 
 volumes:
   # External, so "docker compose down -v" cannot delete the downloaded model.
@@ -149,6 +188,7 @@ volumes:
     external: true
   state:
   rules:
+  control:
   # Mount this in Vector's container to collect the alert file.
   alerts:
     name: log-sentry_alerts
