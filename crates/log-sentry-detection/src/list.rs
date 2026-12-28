@@ -12,6 +12,7 @@ use crate::{
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_TEXT: usize = 300;
+const HTTPS: u16 = 443;
 /// How many lines in a hundred may be unreadable. A page with an error message
 /// has more than that.
 const MAX_UNREADABLE_PERCENT: usize = 1;
@@ -48,6 +49,9 @@ pub struct List {
     pub format: Format,
     /// For a connection that the firewall allowed, or a name lookup.
     pub level: Level,
+    /// If set, only connections from the home network to this port count.
+    /// Otherwise the addresses would match in ways that mean nothing.
+    pub port: Option<u16>,
 }
 
 /// Every list that log-sentry knows. If an address is on more than one, the
@@ -63,6 +67,7 @@ pub fn known_lists() -> Vec<List> {
         files: files.iter().map(|&file| file.to_owned()).collect(),
         format,
         level,
+        port: None,
     };
     vec![
         list(
@@ -144,6 +149,38 @@ pub fn known_lists() -> Vec<List> {
                 "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
             ],
         ),
+        list(
+            "hagezi-dns",
+            "hagezi_encrypted_dns",
+            "HaGeZi encrypted DNS list",
+            "HaGeZi",
+            Level::Low,
+            Format::Domains,
+            "https://github.com/hagezi/dns-blocklists",
+            "Servers for DNS over HTTPS and similar. A device that uses one skips the Pi-hole. \
+             Many browsers and phones do that by themselves. The Pi-hole may have blocked the \
+             lookup.",
+            &[
+                "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-onlydomains.txt",
+            ],
+        ),
+        List {
+            // The same servers also answer normal DNS, for resolvers too.
+            port: Some(HTTPS),
+            ..list(
+                "hagezi-dns-addresses",
+                "hagezi_encrypted_dns_addresses",
+                "HaGeZi encrypted DNS address list",
+                "HaGeZi",
+                Level::Low,
+                Format::Addresses,
+                "https://github.com/hagezi/dns-blocklists",
+                "Addresses of servers for DNS over HTTPS. A device that uses one skips the \
+                 Pi-hole. Many browsers and phones do that by themselves. Some addresses also \
+                 have other websites.",
+                &["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/doh.txt"],
+            )
+        },
     ]
 }
 

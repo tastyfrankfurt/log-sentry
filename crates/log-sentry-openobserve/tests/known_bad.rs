@@ -56,6 +56,8 @@ fn list(file: &str) -> String {
         // Has home networks too, as the real one does.
         "firehol_level1.netset" => "192.168.0.0/16\n203.0.113.0/24\n".into(),
         "tif.medium-onlydomains.txt" => "# Title\nevil.example\n".into(),
+        "doh-onlydomains.txt" => "# Title\ndns.example\n".into(),
+        "doh.txt" => "\n9.9.9.9\n".into(),
         // Refused, because it is empty.
         _ => String::new(),
     }
@@ -91,6 +93,7 @@ fn answer(world: &mut World, request: &Request) -> ResponseTemplate {
         return ok(json!({ "hits": [
             lookup("192.168.1.30", "WWW.evil.example"),
             lookup("192.168.1.30", "notevil.example"),
+            lookup("192.168.1.30", "a.dns.example"),
         ] }));
     }
     ok(json!({ "hits": [
@@ -101,6 +104,12 @@ fn answer(world: &mut World, request: &Request) -> ResponseTemplate {
         connection("203.0.113.9", "192.168.1.5", "denied"),
         connection("203.0.113.8", "192.168.1.5", "allowed"),
         connection("unclear", "203.0.113.7", "denied"),
+        connection("192.168.1.22", "9.9.9.9", "allowed"),
+        connection("192.168.1.23", "9.9.9.9", "denied"),
+        // A resolver that asks it, and an answer from it.
+        { "src_ip": "192.168.1.2", "dst_ip": "9.9.9.9", "dst_port": 53, "action": "allowed",
+          "times": 3, "first_seen": 1, "last_seen": 2 },
+        connection("9.9.9.9", "192.168.1.2", "allowed"),
     ] }))
 }
 
@@ -140,7 +149,7 @@ async fn setup() -> Setup {
 #[tokio::test]
 async fn names_each_match_after_one_list() {
     let setup = setup().await;
-    assert_eq!(setup.check.run(NOW).await.unwrap(), 6);
+    assert_eq!(setup.check.run(NOW).await.unwrap(), 9);
 
     let world = setup.world.lock().unwrap();
     let found: Vec<_> = world
@@ -203,12 +212,36 @@ async fn names_each_match_after_one_list() {
                 format!("blocked to port 443, {also}")
             ],
             [
+                "hagezi_encrypted_dns_addresses",
+                "low",
+                "192.168.1.22",
+                "outgoing",
+                "hagezi-dns-addresses",
+                "allowed to port 443, in 9.9.9.9/32"
+            ],
+            [
+                "hagezi_encrypted_dns_addresses",
+                "low",
+                "192.168.1.23",
+                "outgoing",
+                "hagezi-dns-addresses",
+                "blocked to port 443, in 9.9.9.9/32"
+            ],
+            [
                 "hagezi_threats",
                 "medium",
                 "192.168.1.30",
                 "outgoing",
                 "hagezi",
                 "looked up, in evil.example"
+            ],
+            [
+                "hagezi_encrypted_dns",
+                "low",
+                "192.168.1.30",
+                "outgoing",
+                "hagezi-dns",
+                "looked up, in dns.example"
             ],
         ])
     );
@@ -225,14 +258,16 @@ async fn names_each_match_after_one_list() {
     assert_eq!(counts("firehol"), (1, 1, 2));
     assert_eq!(lists["firehol"].local, 1);
     assert_eq!(counts("hagezi"), (1, 1, 0));
+    assert_eq!(counts("hagezi-dns"), (1, 1, 0));
+    assert_eq!(counts("hagezi-dns-addresses"), (1, 1, 1));
 }
 
 #[tokio::test]
 async fn keeps_the_last_good_lists() {
     let setup = setup().await;
-    assert_eq!(setup.check.run(NOW).await.unwrap(), 6);
+    assert_eq!(setup.check.run(NOW).await.unwrap(), 9);
     let downloads = setup.world.lock().unwrap().downloads;
-    assert_eq!(downloads, 7);
+    assert_eq!(downloads, 9);
 
     // Not due yet, so there is no search and no download.
     assert_eq!(setup.check.run(NOW + HOUR / 4).await.unwrap(), 0);
@@ -242,9 +277,9 @@ async fn keeps_the_last_good_lists() {
     // second file of a list is not tried after the first has failed.
     setup.world.lock().unwrap().offline = true;
     let day = NOW + 24 * HOUR;
-    assert_eq!(setup.check.run(day).await.unwrap(), 6);
+    assert_eq!(setup.check.run(day).await.unwrap(), 9);
     assert_eq!(setup.check.run(day + HOUR / 2).await.unwrap(), 0);
-    assert_eq!(setup.world.lock().unwrap().downloads, downloads + 6);
+    assert_eq!(setup.world.lock().unwrap().downloads, downloads + 8);
     assert_eq!(setup.check.state().unwrap().lists["spamhaus"].entries, 2);
 }
 
@@ -253,11 +288,11 @@ async fn one_failed_search_does_not_repeat_the_other() {
     let setup = setup().await;
     setup.world.lock().unwrap().lookups_fail = true;
     assert!(setup.check.run(NOW).await.is_err());
-    assert_eq!(setup.world.lock().unwrap().written.len(), 5);
+    assert_eq!(setup.world.lock().unwrap().written.len(), 7);
 
     setup.world.lock().unwrap().lookups_fail = false;
-    assert_eq!(setup.check.run(NOW + HOUR / 4).await.unwrap(), 1);
+    assert_eq!(setup.check.run(NOW + HOUR / 4).await.unwrap(), 2);
     let world = setup.world.lock().unwrap();
-    assert_eq!(world.written.len(), 6);
-    assert_eq!(world.written[5]["rule_id"], "hagezi_threats");
+    assert_eq!(world.written.len(), 9);
+    assert_eq!(world.written[7]["rule_id"], "hagezi_threats");
 }

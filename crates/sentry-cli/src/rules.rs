@@ -66,7 +66,7 @@ pub struct RulesArgs {
     #[arg(
         long,
         env = "LOG_SENTRY_LISTS",
-        default_value = "dshield,cins,emerging-threats,firehol,hagezi"
+        default_value = "dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses"
     )]
     lists: String,
     #[command(subcommand)]
