@@ -18,5 +18,7 @@ Source: https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e
 - A rule that counts, such as "15 dst_port in 1440 min", is about how many. Many blocked ports or addresses inside the home network are suspicious. The same few targets again and again usually mean an app that keeps trying, which is benign.
 - Contact at a fixed interval (beaconing) is benign for the services of large companies and for home devices that report to their maker. It is suspicious if no other device contacts the address, no name was looked up for it, or the port is unusual.
 - An allowed connection from a home device to a network on the Spamhaus DROP list is suspicious, and malicious together with other signs. A few blocked tries are suspicious at most.
+- The DShield and CINS Army lists have scanners and shared networks too. A match with only those is benign if the port and the other names fit a normal service, and suspicious if several lists agree or other signs do.
+- A lookup of a domain on the HaGeZi list is suspicious. It is malicious if the name imitates a brand or looks random, or if the device also has an IPS alert.
 - A device called "unclear" has a name that looks like a log field, which is suspicious.
 - Use "insufficient_evidence" only if more log lines from the same device could settle it.

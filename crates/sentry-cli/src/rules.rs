@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
 use log_sentry_detection::{
-    DEFAULT_LISTS, DEFAULT_SOURCE, DetectionModule, DropCheck, INTERVAL_MINUTES, Report, Rule,
-    Sentinel, Sources, Updater, UpdaterOptions,
+    DEFAULT_SOURCE, DetectionModule, INTERVAL_MINUTES, KnownBad, List, Report, Rule, Sentinel,
+    Sources, Updater, UpdaterOptions, known_lists,
 };
 use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
 use sentry_detect::{Credentials, OpenObserveConfig};
@@ -21,10 +21,13 @@ use crate::{run::now, secret};
 
 pub const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
 pub const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
+const SPAMHAUS: &str = "spamhaus";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long to wait after a failed update.
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// The times in the state are in microseconds.
+const HOUR_MICROS: i64 = 3_600_000_000;
 const INTERVAL: Duration = Duration::from_secs(INTERVAL_MINUTES as u64 * 60);
 
 /// The sign-in is separate from the one that reads logs. The password comes
@@ -51,7 +54,7 @@ pub struct RulesArgs {
         action = clap::ArgAction::Set
     )]
     sentinel: bool,
-    /// Look for connections with networks on Spamhaus's DROP list
+    /// Compare the logs with Spamhaus's DROP list
     #[arg(
         long,
         env = "LOG_SENTRY_SPAMHAUS_DROP",
@@ -59,6 +62,13 @@ pub struct RulesArgs {
         action = clap::ArgAction::Set
     )]
     spamhaus: bool,
+    /// The other public lists to compare the logs with, by name. Empty for none
+    #[arg(
+        long,
+        env = "LOG_SENTRY_LISTS",
+        default_value = "dshield,cins,emerging-threats,firehol,hagezi"
+    )]
+    lists: String,
     #[command(subcommand)]
     command: RulesCommand,
 }
@@ -106,22 +116,18 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         Arc::new(OpenObserve::new(&config, options.retry.clone())?);
     let updater = Updater::new(sources, Arc::clone(&module), options, state_dir);
 
-    let drop_check = if args.spamhaus {
-        let lists = DEFAULT_LISTS.to_owned();
-        Some(DropCheck::new(lists, module, state_dir))
-    } else {
-        None
-    };
+    let lists = chosen_lists(args.spamhaus, &args.lists)?;
+    let known_bad = KnownBad::new(lists, module, state_dir);
 
     match args.command {
         RulesCommand::Update { watch: true, .. } => {
-            watch(&updater, args.sentinel, drop_check.as_ref()).await?;
+            watch(&updater, args.sentinel, &known_bad).await?;
         }
         RulesCommand::Update { dry_run, .. } => {
             let report = updater.update(now()?, dry_run).await?;
             print(&describe(&report, dry_run))?;
         }
-        RulesCommand::List => print(&list(&updater, drop_check.as_ref())?)?,
+        RulesCommand::List => print(&list(&updater, &known_bad, now()?)?)?,
         RulesCommand::Rollback => {
             let set = updater.rollback().await?;
             print(&format!(
@@ -159,11 +165,7 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
 /// Updates once a week and checks Microsoft's rules once a day, also across
 /// restarts, and runs the rules that count over a long time. It never stops by
 /// itself.
-async fn watch(
-    updater: &Updater,
-    sentinel: bool,
-    drop_check: Option<&DropCheck>,
-) -> anyhow::Result<()> {
+async fn watch(updater: &Updater, sentinel: bool, known_bad: &KnownBad) -> anyhow::Result<()> {
     let mut timer = tokio::time::interval(INTERVAL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failed_at: Option<Instant> = None;
@@ -201,17 +203,43 @@ async fn watch(
                 "could not run the rules that count over a long time, will try again"
             ),
         }
-        if let Some(check) = drop_check {
-            match check.run(now()?).await {
-                Ok(0) => {}
-                Ok(matches) => info!(matches, "found networks on the Spamhaus DROP list"),
-                Err(problem) => error!(
-                    error = format!("{:#}", anyhow::Error::from(problem)),
-                    "could not compare the logs with the Spamhaus DROP list, will try again"
-                ),
-            }
+        match known_bad.run(now()?).await {
+            Ok(0) => {}
+            Ok(matches) => info!(matches, "found addresses or domains on the public lists"),
+            Err(problem) => error!(
+                error = format!("{:#}", anyhow::Error::from(problem)),
+                "could not compare the logs with the public lists, will try again"
+            ),
         }
     }
+}
+
+/// The lists that are turned on, in the order in which matches are named.
+fn chosen_lists(spamhaus: bool, names: &str) -> anyhow::Result<Vec<List>> {
+    let mut names: Vec<&str> = names
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut lists = known_lists();
+    for name in &names {
+        ensure!(
+            lists.iter().any(|list| list.id == *name),
+            "there is no list called {name}, the names are: {}",
+            lists
+                .iter()
+                .map(|list| list.id)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    // Spamhaus has a setting of its own, which is older than the others.
+    names.retain(|name| *name != SPAMHAUS);
+    if spamhaus {
+        names.push(SPAMHAUS);
+    }
+    lists.retain(|list| names.contains(&list.id));
+    Ok(lists)
 }
 
 fn is_due(last: Option<i64>, every: Duration, now: i64) -> bool {
@@ -221,7 +249,7 @@ fn is_due(last: Option<i64>, every: Duration, now: i64) -> bool {
     })
 }
 
-fn list(updater: &Updater, drop_check: Option<&DropCheck>) -> anyhow::Result<String> {
+fn list(updater: &Updater, known_bad: &KnownBad, now: i64) -> anyhow::Result<String> {
     let state = updater.state()?;
     let mut lines = vec![format!(
         "{} rules, {}{}",
@@ -243,17 +271,20 @@ fn list(updater: &Updater, drop_check: Option<&DropCheck>) -> anyhow::Result<Str
             .iter()
             .map(|id| format!("  {id}  turned off")),
     );
-    if let Some(check) = drop_check {
-        let list = check.state()?.list;
-        lines.push(if list.is_empty() {
-            "Spamhaus DROP list: not downloaded yet".into()
-        } else {
-            format!(
-                "Spamhaus DROP list: {} networks, Unix time {}, {}",
-                list.len(),
-                list.timestamp,
-                list.copyright
-            )
+    let mut lists = known_bad.state()?.lists;
+    for list in known_bad.lists() {
+        let state = lists.remove(list.id).unwrap_or_default();
+        lines.push(match state.downloaded_at {
+            None => format!("{}: not downloaded yet", list.title),
+            Some(time) => format!(
+                "{}: {} entries, {} hours old, matches: {} allowed, {} blocked ({})",
+                list.title,
+                state.entries,
+                now.saturating_sub(time) / HOUR_MICROS,
+                state.allowed,
+                state.blocked,
+                list.author
+            ),
         });
     }
     Ok(lines.join("\n"))
@@ -321,5 +352,20 @@ mod tests {
         assert!(is_due(Some(5), WEEK, week + 5));
         // The clock was set back.
         assert!(!is_due(Some(week), WEEK, 0));
+    }
+
+    #[test]
+    fn chooses_the_lists_by_name() {
+        let ids = |spamhaus, names| -> Vec<_> {
+            let lists = chosen_lists(spamhaus, names).unwrap();
+            lists.iter().map(|list| list.id).collect()
+        };
+        assert_eq!(
+            ids(true, "hagezi, dshield"),
+            ["spamhaus", "dshield", "hagezi"]
+        );
+        assert_eq!(ids(true, ""), ["spamhaus"]);
+        assert!(ids(false, "spamhaus").is_empty());
+        assert!(chosen_lists(true, "dsheild").is_err());
     }
 }

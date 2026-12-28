@@ -1,5 +1,6 @@
-//! Downloads detection rules from Sigma, Microsoft Sentinel and Spamhaus, and
-//! keeps them up to date and running.
+//! Downloads detection rules from Sigma and Microsoft Sentinel, and keeps them
+//! up to date and running. Also compares the logs with public lists of known bad
+//! addresses and domains.
 //!
 //! Everything here works with any log store. What depends on one, such as its
 //! query language, is in a detection module: a crate with a type that
@@ -10,9 +11,11 @@ mod archive;
 mod counter;
 mod counting;
 mod download;
-mod drop;
+mod known_bad;
 pub mod kql;
+mod list;
 mod module;
+mod network;
 mod rule;
 mod sentinel;
 mod sigma;
@@ -21,11 +24,13 @@ mod updater;
 pub use archive::{Archive, ArchiveError, RuleFile};
 pub use counting::Counting;
 pub use download::{DEFAULT_SOURCE, DownloadError};
-pub use drop::{DEFAULT_LISTS, DropCheck, DropError, DropList, DropState};
+pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState};
+pub use list::{Format, List, ListError, known_lists};
 pub use module::{
-    Connection, Connections, DetectionModule, Match, ModuleError, ModuleFuture, RuleConverter,
-    SentinelSearch, SigmaRequest, SigmaSearch,
+    Connection, Connections, DetectionModule, Lookup, Lookups, Match, ModuleError, ModuleFuture,
+    RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
+pub use network::Network;
 pub use rule::{Conversion, Details, Level, Origin, Rule, Skipped};
 pub use sentinel::{Sentinel, convert_sentinel};
 pub use sigma::convert;

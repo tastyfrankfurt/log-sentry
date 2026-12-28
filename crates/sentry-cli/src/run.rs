@@ -47,7 +47,7 @@ pub struct LogArgs {
 }
 
 impl LogArgs {
-    fn client(self) -> anyhow::Result<OpenObserveClient> {
+    pub fn client(self) -> anyhow::Result<OpenObserveClient> {
         let password = secret::read(PASSWORD, PASSWORD_FILE)?
             .with_context(|| format!("set {PASSWORD} or {PASSWORD_FILE}"))?;
         let config = OpenObserveConfig {

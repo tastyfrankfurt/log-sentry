@@ -65,8 +65,12 @@ pub trait DetectionModule: Debug + Send + Sync {
     /// Stores matches in the same place as the rules that the log store runs.
     fn store<'a>(&'a self, matches: &'a [Match]) -> ModuleFuture<'a, ()>;
 
-    /// The connections with the internet, with the most frequent first.
+    /// The connections with the internet, with the most frequent first. Leaves
+    /// out those from the internet that the firewall blocked.
     fn connections(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Connections>;
+
+    /// The names that devices looked up, with the most frequent first.
+    fn lookups(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Lookups>;
 }
 
 /// Turns rules into searches in the language of a log store.
@@ -135,6 +139,25 @@ pub struct Connection {
     pub dst_port: Option<i64>,
     /// `allowed` or `denied`.
     pub action: String,
+    pub times: u64,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Lookups {
+    pub rows: Vec<Lookup>,
+    /// Whether there were more than the limit allowed.
+    pub truncated: bool,
+    /// The stream that they come from.
+    pub source_stream: &'static str,
+}
+
+/// How often a device looked up a name.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Lookup {
+    pub client: Option<String>,
+    pub domain: Option<String>,
     pub times: u64,
     pub first_seen: i64,
     pub last_seen: i64,
