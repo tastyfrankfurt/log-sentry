@@ -24,10 +24,10 @@ use tempfile::TempDir;
 const ALLOWED: &str = "192.0.2.53";
 const QUERIES: [&str; 11] = [
     include_str!("../../log-sentry-openobserve/sql/ips_alerts.sql"),
-    include_str!("../../sentry-detect/sql/device_addresses.sql"),
+    include_str!("../../log-sentry-openobserve/sql/device_addresses.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_dns.sql"),
-    include_str!("../../sentry-detect/sql/bypass_devices.sql"),
-    include_str!("../../sentry-detect/sql/bypass_lines.sql"),
+    include_str!("../../log-sentry-openobserve/sql/bypass_devices.sql"),
+    include_str!("../../log-sentry-openobserve/sql/bypass_lines.sql"),
     include_str!("../../log-sentry-openobserve/sql/sigma_matches.sql"),
     include_str!("../../log-sentry-openobserve/sql/target_dns.sql"),
     include_str!("../../log-sentry-openobserve/sql/target_firewall.sql"),
@@ -399,18 +399,14 @@ fuzz_target!(|input: Input| {
     }
     let now = input.now;
     let detectors: Vec<Box<dyn Detector>> = vec![
-        Box::new(IpsAlert),
-        Box::new(PiholeBypass::new(vec![
-            ALLOWED.parse().expect("an address"),
-        ])),
+        Box::new(IpsAlert::new(setup.client.clone())),
+        Box::new(PiholeBypass::new(
+            setup.client.clone(),
+            vec![ALLOWED.parse().expect("an address")],
+        )),
         Box::new(SigmaMatch::new(setup.client.clone())),
     ];
-    let scanner = Scanner::new(
-        setup.client.clone(),
-        detectors,
-        ScanOptions::default(),
-        setup.state.path(),
-    );
+    let scanner = Scanner::new(detectors, ScanOptions::default(), setup.state.path());
 
     let unexpected = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&unexpected);

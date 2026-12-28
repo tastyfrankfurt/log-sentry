@@ -1,60 +1,38 @@
 use std::net::IpAddr;
 
-use log_sentry_detection::ModuleError;
-use log_sentry_openobserve::{
-    OpenObserveClient,
-    sql::{Param, render},
-};
+use log_sentry_detection::{CheckLogs, ModuleError};
 use sentry_core::{Case, TimeRange};
-use serde::Deserialize;
 use tracing::warn;
 
 use super::{MAX_CASE_LINES, one_line};
 use crate::{Detector, DetectorFuture};
 
-const DEVICES_SQL: &str = include_str!("../../sql/bypass_devices.sql");
-const LINES_SQL: &str = include_str!("../../sql/bypass_lines.sql");
 const MAX_DEVICES: usize = 200;
 
 /// Finds devices that send DNS straight to the internet on port 53 or 853.
 ///
 /// It only sees traffic that matches a firewall rule with logging turned on.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PiholeBypass {
+    logs: Box<dyn CheckLogs>,
     allowed: Vec<IpAddr>,
-}
-
-#[derive(Deserialize)]
-struct Device {
-    src_ip: IpAddr,
-    last_seen: i64,
-}
-
-#[derive(Deserialize)]
-struct Line {
-    message: String,
 }
 
 impl PiholeBypass {
     /// `allowed` lists the resolvers that may send DNS to the internet.
-    pub fn new(allowed: Vec<IpAddr>) -> Self {
-        Self { allowed }
+    pub fn new(logs: impl CheckLogs + 'static, allowed: Vec<IpAddr>) -> Self {
+        Self {
+            logs: Box::new(logs),
+            allowed,
+        }
     }
 
-    async fn find(
-        &self,
-        client: &OpenObserveClient,
-        range: TimeRange,
-    ) -> Result<Vec<Case>, ModuleError> {
-        let sql = render(
-            DEVICES_SQL,
-            &[
-                ("allowed", Param::Addresses(&self.allowed)),
-                ("private", Param::PrivatePattern),
-            ],
-        );
-        let devices = client.search(&sql, range, MAX_DEVICES).await?;
-        if devices.truncated {
+    async fn find(&self, range: TimeRange) -> Result<Vec<Case>, ModuleError> {
+        let found = self
+            .logs
+            .dns_senders(&self.allowed, range, MAX_DEVICES)
+            .await?;
+        if found.truncated {
             warn!(
                 MAX_DEVICES,
                 "too many devices bypass Pi-hole, some are left out"
@@ -62,25 +40,17 @@ impl PiholeBypass {
         }
 
         let mut cases = Vec::new();
-        for device in devices.parse::<Device>()? {
-            let sql = render(
-                LINES_SQL,
-                &[
-                    ("device", Param::Address(device.src_ip)),
-                    ("private", Param::PrivatePattern),
-                ],
-            );
-            let lines = client.search(&sql, range, MAX_CASE_LINES).await?;
+        for sender in found.rows {
+            let lines = self
+                .logs
+                .sent_dns(sender.device, range, MAX_CASE_LINES)
+                .await?;
             cases.push(Case {
                 detector: self.name(),
-                key: device.src_ip.to_string(),
-                device: Some(device.src_ip),
-                last_seen: device.last_seen,
-                lines: lines
-                    .parse::<Line>()?
-                    .into_iter()
-                    .map(|line| one_line(&line.message))
-                    .collect(),
+                key: sender.device.to_string(),
+                device: Some(sender.device),
+                last_seen: sender.last_seen,
+                lines: lines.iter().map(|line| one_line(line)).collect(),
                 ..Case::default()
             });
         }
@@ -93,7 +63,7 @@ impl Detector for PiholeBypass {
         "pihole_bypass"
     }
 
-    fn detect<'a>(&'a self, client: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a> {
-        Box::pin(self.find(client, range))
+    fn detect(&self, range: TimeRange) -> DetectorFuture<'_> {
+        Box::pin(self.find(range))
     }
 }

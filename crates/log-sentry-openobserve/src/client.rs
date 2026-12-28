@@ -213,6 +213,22 @@ impl OpenObserveClient {
         rows.truncate(limit);
         Ok(SearchResult { rows, truncated })
     }
+
+    /// Like [`Self::search`], for when it does not matter if there are more.
+    pub(crate) async fn rows<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        range: TimeRange,
+        limit: usize,
+    ) -> Result<Vec<T>, SearchError> {
+        self.search(sql, range, limit).await?.parse()
+    }
+}
+
+/// A row of which only the text matters.
+#[derive(Deserialize)]
+pub(crate) struct Message {
+    pub message: String,
 }
 
 fn join(base: &Url, path: &str) -> Result<Url, HttpError> {

@@ -1,4 +1,4 @@
-//! Finds suspicious activity in logs stored in OpenObserve.
+//! Finds suspicious activity in logs through a detection module.
 #![forbid(unsafe_code)]
 
 mod detectors;

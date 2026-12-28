@@ -5,7 +5,6 @@ use std::{
 };
 
 use log_sentry_detection::{ModuleError, ReviewLogs, RuleMatch, RuleTest, Target};
-use log_sentry_openobserve::OpenObserveClient;
 use sentry_core::{Case, RuleInfo, TimeRange};
 use tracing::{info, warn};
 
@@ -147,7 +146,7 @@ impl Detector for SigmaMatch {
         "sigma_match"
     }
 
-    fn detect<'a>(&'a self, _: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a> {
+    fn detect(&self, range: TimeRange) -> DetectorFuture<'_> {
         Box::pin(self.find(range))
     }
 
@@ -159,7 +158,7 @@ impl Detector for SigmaMatch {
         MAX_CASES
     }
 
-    fn enrich<'a>(&'a self, _: &'a OpenObserveClient, case: &'a mut Case) -> LinesFuture<'a> {
+    fn enrich<'a>(&'a self, case: &'a mut Case) -> LinesFuture<'a> {
         Box::pin(async move {
             let related = related(self.logs.as_ref(), case, NEAR).await?;
             case.lines.extend(related);
@@ -167,7 +166,7 @@ impl Detector for SigmaMatch {
         })
     }
 
-    fn widen<'a>(&'a self, _: &'a OpenObserveClient, case: &'a mut Case) -> WidenFuture<'a> {
+    fn widen<'a>(&'a self, case: &'a mut Case) -> WidenFuture<'a> {
         Box::pin(async move {
             let mut wider = Case {
                 lines: own_lines(case),

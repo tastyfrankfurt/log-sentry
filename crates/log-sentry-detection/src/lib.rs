@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+mod checks;
 mod counter;
 mod counting;
 mod download;
@@ -23,6 +24,7 @@ mod sigma;
 mod updater;
 
 pub use archive::{Archive, ArchiveError, RuleFile};
+pub use checks::{CheckLogs, DnsSender, IntrusionAlert, Mac};
 pub use counting::Counting;
 pub use download::{DEFAULT_SOURCE, DownloadError};
 pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState};
@@ -33,8 +35,7 @@ pub use module::{
 };
 pub use network::Network;
 pub use review::{
-    Allowed, Blocked, Contact, Domain, NearLookup, ReviewLogs, RuleMatch, RuleMatches, RuleTest,
-    Target,
+    Allowed, Blocked, Contact, Domain, Found, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };
 pub use rule::{Conversion, Details, Level, Origin, Rule, Skipped};
 pub use sentinel::{Sentinel, convert_sentinel};

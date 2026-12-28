@@ -3,13 +3,14 @@
 use std::net::IpAddr;
 
 use log_sentry_detection::{
-    Allowed, Blocked, Contact, ModuleFuture, NearLookup, ReviewLogs, RuleMatches, RuleTest, Target,
+    Allowed, Blocked, Contact, Found, ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest,
+    Target,
 };
 use sentry_core::TimeRange;
-use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    OpenObserveClient, SearchError, cef,
+    OpenObserveClient, cef,
+    client::Message,
     sql::{Param, render},
 };
 
@@ -20,59 +21,22 @@ const TARGET_FIREWALL_SQL: &str = include_str!("../sql/target_firewall.sql");
 const DEVICE_BLOCKED_SQL: &str = include_str!("../sql/device_blocked.sql");
 const DEVICE_FIREWALL_SQL: &str = include_str!("../sql/device_firewall.sql");
 const DEVICE_DNS_SQL: &str = include_str!("../sql/device_dns.sql");
-const ALERTS_SQL: &str = include_str!("../sql/ips_alerts.sql");
 
-/// The fields of an IPS alert that can hold an address.
-pub const ADDRESS_FIELDS: [&str; 4] = ["src", "UNIFIsrcClientIp", "dst", "UNIFIdstClientIp"];
 /// The most IPS alerts to look through for an address.
 const MAX_ALERTS: usize = 1000;
 
-/// An alert from UniFi's intrusion detection system.
-#[derive(Debug, Clone, Deserialize)]
-pub struct IpsMessage {
-    #[serde(rename = "_timestamp")]
-    pub time: i64,
-    /// See [`cef`].
-    pub message: String,
-}
-
-#[derive(Deserialize)]
-struct Message {
-    message: String,
-}
-
-impl OpenObserveClient {
-    /// The IPS alerts with the newest first, and whether there were more than
-    /// the limit allowed.
-    pub async fn ips_alerts(
-        &self,
-        range: TimeRange,
-        limit: usize,
-    ) -> Result<(Vec<IpsMessage>, bool), SearchError> {
-        let found = self.search(&render(ALERTS_SQL, &[]), range, limit).await?;
-        let truncated = found.truncated;
-        Ok((found.parse()?, truncated))
-    }
-
-    async fn rows<T: DeserializeOwned>(
-        &self,
-        sql: &str,
-        range: TimeRange,
-        limit: usize,
-    ) -> Result<Vec<T>, SearchError> {
-        self.search(sql, range, limit).await?.parse()
-    }
-}
-
 impl ReviewLogs for OpenObserveClient {
-    fn matches(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, RuleMatches> {
+    fn matches(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Found<RuleMatch>> {
         Box::pin(async move {
             match self.search(&render(MATCHES_SQL, &[]), range, limit).await {
                 // The stream only exists after the first match.
-                Err(error) if error.is_missing_stream() => Ok(RuleMatches::default()),
+                Err(error) if error.is_missing_stream() => Ok(Found {
+                    rows: Vec::new(),
+                    truncated: false,
+                }),
                 found => {
                     let found = found?;
-                    Ok(RuleMatches {
+                    Ok(Found {
                         truncated: found.truncated,
                         rows: found.parse()?,
                     })
@@ -155,15 +119,12 @@ impl ReviewLogs for OpenObserveClient {
         limit: usize,
     ) -> ModuleFuture<'_, Vec<String>> {
         Box::pin(async move {
-            let (alerts, _) = self.ips_alerts(range, MAX_ALERTS).await?;
+            let alerts = self.ips_alerts(range, MAX_ALERTS).await?;
             Ok(alerts
+                .rows
                 .into_iter()
+                .filter(|alert| alert.addresses.contains(&about))
                 .map(|alert| alert.message)
-                .filter(|message| {
-                    ADDRESS_FIELDS
-                        .iter()
-                        .any(|key| address(message, key) == Some(about))
-                })
                 .take(limit)
                 .collect())
         })

@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, future::Future, path::Path, pin::Pin, time::Duration};
 
 use log_sentry_detection::ModuleError;
-use log_sentry_openobserve::OpenObserveClient;
 use sentry_core::{Case, StateError, StateFile, TimeRange};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -20,7 +19,7 @@ pub trait Detector: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Finds cases whose activity falls inside `range`.
-    fn detect<'a>(&'a self, client: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a>;
+    fn detect(&self, range: TimeRange) -> DetectorFuture<'_>;
 
     /// The least time between two searches.
     fn interval(&self) -> Duration {
@@ -35,13 +34,13 @@ pub trait Detector: Send + Sync {
 
     /// Adds related log lines to a case. This is only called for cases that
     /// are not repeats.
-    fn enrich<'a>(&'a self, _: &'a OpenObserveClient, _: &'a mut Case) -> LinesFuture<'a> {
+    fn enrich<'a>(&'a self, _: &'a mut Case) -> LinesFuture<'a> {
         Box::pin(async { Ok(()) })
     }
 
     /// Swaps the related lines for a wider search, if the first ones were not
     /// enough for a verdict. Returns whether there was anything to add.
-    fn widen<'a>(&'a self, _: &'a OpenObserveClient, _: &'a mut Case) -> WidenFuture<'a> {
+    fn widen<'a>(&'a self, _: &'a mut Case) -> WidenFuture<'a> {
         Box::pin(async { Ok(false) })
     }
 }
@@ -102,21 +101,14 @@ pub struct Scan {
 
 /// Runs every detector over the time since its last scan.
 pub struct Scanner {
-    client: OpenObserveClient,
     detectors: Vec<Box<dyn Detector>>,
     options: ScanOptions,
     file: StateFile<State>,
 }
 
 impl Scanner {
-    pub fn new(
-        client: OpenObserveClient,
-        detectors: Vec<Box<dyn Detector>>,
-        options: ScanOptions,
-        state_dir: &Path,
-    ) -> Self {
+    pub fn new(detectors: Vec<Box<dyn Detector>>, options: ScanOptions, state_dir: &Path) -> Self {
         Self {
-            client,
             detectors,
             options,
             file: StateFile::new(state_dir, FILE_NAME),
@@ -186,7 +178,7 @@ impl Scanner {
         let quiet = micros(self.options.repeat_after);
         let mut cases = Vec::new();
         let mut waiting = 0_usize;
-        for mut case in detector.detect(&self.client, range).await? {
+        for mut case in detector.detect(range).await? {
             let repeated = progress
                 .reported
                 .get(&case.key)
@@ -199,7 +191,7 @@ impl Scanner {
                 waiting += 1;
                 continue;
             }
-            detector.enrich(&self.client, &mut case).await?;
+            detector.enrich(&mut case).await?;
             progress.reported.insert(case.key.clone(), case.last_seen);
             cases.push(case);
         }
@@ -225,7 +217,7 @@ impl Scanner {
             .iter()
             .find(|detector| detector.name() == case.detector)
         {
-            Some(detector) => detector.widen(&self.client, case).await,
+            Some(detector) => detector.widen(case).await,
             None => Ok(false),
         }
     }
