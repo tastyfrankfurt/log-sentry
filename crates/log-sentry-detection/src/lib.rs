@@ -30,6 +30,7 @@ pub use module::{
     Connection, Connections, DetectionModule, Lookup, Lookups, Match, ModuleError, ModuleFuture,
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
+pub use network::Network;
 pub use rule::{Conversion, Details, Level, Origin, Rule, Skipped};
 pub use sentinel::{Sentinel, convert_sentinel};
 pub use sigma::convert;

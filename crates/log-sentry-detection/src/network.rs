@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
@@ -30,17 +31,24 @@ const fn v6(first: u16) -> IpAddr {
     IpAddr::V6(Ipv6Addr::new(first, 0, 0, 0, 0, 0, 0, 0))
 }
 
+/// A range of addresses, such as `203.0.113.0/24`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Network {
+pub struct Network {
     /// The first address.
     pub(crate) address: IpAddr,
     pub(crate) bits: u8,
 }
 
+impl fmt::Display for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address, self.bits)
+    }
+}
+
 impl Network {
     /// Reads `203.0.113.0/24`, or a single address. Refuses networks that are
     /// not written with their first address.
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let (address, bits) = match text.split_once('/') {
             Some((address, bits)) => (address.parse().ok()?, bits.parse().ok()?),
             None => {
@@ -49,6 +57,23 @@ impl Network {
             }
         };
         (start(address, bits)? == address).then_some(Self { address, bits })
+    }
+
+    /// The network with `bits` that an address is in.
+    pub fn around(address: IpAddr, bits: u8) -> Option<Self> {
+        Some(Self {
+            address: start(address, bits)?,
+            bits,
+        })
+    }
+
+    pub fn contains(self, address: IpAddr) -> bool {
+        start(address, self.bits) == Some(self.address)
+    }
+
+    /// The length of the part that all its addresses share.
+    pub fn bits(self) -> u8 {
+        self.bits
     }
 
     /// Whether any part of it can be inside a home network.

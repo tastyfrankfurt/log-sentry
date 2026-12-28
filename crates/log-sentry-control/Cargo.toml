@@ -1,0 +1,30 @@
+[package]
+name = "log-sentry-control"
+description = "Decides what a firewall should block, from the matches with known bad addresses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log-sentry-detection.workspace = true
+sentry-core.workspace = true
+sentry-detect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+log-sentry-unifi.workspace = true
+log-sentry-unifi-sim.workspace = true
+secrecy.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true

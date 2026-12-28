@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::{RequestBuilder, Url};
+use reqwest::{RequestBuilder, StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
 use sentry_core::{
     TimeRange,
@@ -30,6 +30,14 @@ impl SearchError {
     pub fn is_missing_stream(&self) -> bool {
         matches!(self, Self::Http(HttpError::Status { message, .. })
             if message.starts_with("Search stream not found"))
+    }
+
+    /// Whether the search failed because no stored row ever had this field.
+    pub fn is_missing_field(&self, name: &str) -> bool {
+        matches!(self, Self::Http(HttpError::Status { status, message })
+            if *status == StatusCode::BAD_REQUEST
+                && message.contains("field")
+                && message.contains(name))
     }
 
     fn is_retryable(&self) -> bool {

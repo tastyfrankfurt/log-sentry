@@ -179,6 +179,107 @@ It exits with 0 only if every rule that it tested reacted. For a rule that faile
 - **More logs:** if the model answers `insufficient_evidence`, log-sentry searches 2 hours on either side instead of 10 minutes and asks once more. The model cannot choose what is searched.
 - **Benign matches stay on record** in `sigma_alerts` and `llm_triage`.
 
+## Firewall control
+
+`sentry-cli control` works out what your firewall should block, from the connections with [known bad addresses](#lists-of-known-bad-addresses-and-domains) that the `rules` service finds. So far it has an **audit mode** only: it records what it would block, and changes nothing. UniFi gateways are the first firewall that it supports.
+
+In audit mode, the only request that log-sentry can send to the gateway is a read. The code has no way to send a change.
+
+### What you need
+
+- **The zone-based firewall.** This is a requirement. log-sentry does not support UniFi's older firewall rules, and stops with an error if the zone-based firewall is off.
+- **UniFi Network 10.1 or later**, because older versions have no API for the firewall's rules. log-sentry is made for 11.1, on a UDM Pro with UniFi OS 6.1.
+- **The `rules` service**, which finds the connections. See [Sigma rules](#sigma-rules).
+- **Logging on the rule that allows your internet traffic.** log-sentry only sees connections that a UniFi rule logs. This adds log lines but does not change what is allowed.
+
+### Set it up
+
+1. In UniFi Network, go to Settings, then Control Plane, then Integrations, and create an API key. The names can differ a little between versions. Put it in `secrets/unifi_api_key`. UniFi has no keys that can only read, so treat this one like an administrator's password.
+2. Copy `control.example.yaml` to `control.local.yaml` and choose your zones. Git ignores that file.
+3. Add to `.env`, next to the OpenObserve settings for [detection](#detection):
+
+   ```sh
+   UNIFI_URL=https://192.168.1.1
+   ```
+
+4. Look at your zones, and where the rules would go. This does not need OpenObserve:
+
+   ```sh
+   docker compose --profile control run --rm --build control control check
+   ```
+
+   The first time, it stops and shows the fingerprint of the gateway's certificate. UniFi makes that certificate itself, so nobody vouches for it. Compare the fingerprint with the one that your browser shows for the gateway, and add it to `.env` as `UNIFI_CERT_SHA256`. Then run the check again.
+
+5. Start audit mode:
+
+   ```sh
+   docker compose --profile control up -d --build control
+   ```
+
+It runs once an hour, half an hour behind, and stores its decisions in the `log_sentry_control` stream. The first run covers the last 24 hours. The OpenObserve account needs to read `sigma_alerts` and write `log_sentry_control`. To see the decisions without storing them, use `control audit --dry-run`.
+
+### Settings for the zones
+
+| Setting | What it does |
+|---|---|
+| `mode` | `audit`. Blocking does not exist yet. |
+| `lists` | The lists that would block. The example leaves out `cins`, because an address on it can be an infected home computer or change hands. The domains of `hagezi` belong in Pi-hole, because a firewall sees addresses. |
+| `zones` | The zones to protect, by their names in UniFi. Other zones are left alone. |
+| `zones.<name>.directions` | `outgoing`, `incoming` or both, which is the default. |
+| `zones.<name>.safe` | What is never blocked in this zone. |
+| `zones.<name>.position` | Replaces `position` for this zone. |
+| `safe` | What is never blocked in any zone. |
+| `position` | Where the rules go among your own: `before`, `after` or a starting ID. See below. |
+
+A safe entry is an address, a network such as `192.0.2.0/24`, or a domain name. It can be one of your devices or something on the internet. A domain stands for that exact name and not for the names under it. log-sentry looks up its addresses at every run and remembers them for a day.
+
+### Before or after your own rules
+
+UniFi checks the rules between two zones from the top, and the first one that fits decides. Your custom rules come before UniFi's own.
+
+**We recommend `before`, which is the default.** A block rule only works if no earlier rule allows the connection. If you have a custom rule such as "allow this computer to the internet", a block rule after it would never see that computer's traffic. That includes the traffic of an infected computer.
+
+| Position | Good for | Watch out for |
+|---|---|---|
+| `before` | Most homes. Everything is checked against the lists. | A mistake on a list can block something that you allowed. Put what must always work in `safe`. |
+| A starting ID, such as `10005` | A few rules that must always win, such as the one for a work VPN. Put those at the top in UniFi, and use the ID of the first rule after them. | What the rules above allow is not checked against the lists. |
+| `after` | Networks where your own rules must always decide. The lists then only cover what your rules leave open. | Any custom rule that allows traffic goes around the lists. |
+
+**You cannot choose the ID that a rule gets.** UniFi numbers the rules itself, from their order, and its API only lets a client change the order. So a starting ID means: just before the first of your rules that has this ID or a higher one. If there is none, it means after all your rules. The IDs change when you move rules in UniFi, so run `control check` again afterwards.
+
+`control check` shows the place for each zone and direction. It also names the custom rules that would let traffic go around the lists.
+
+### Read the results
+
+| `decision` | Meaning |
+|---|---|
+| `would_block` | The firewall allowed it, and log-sentry would block it. |
+| `already_blocked` | Another rule blocked it. |
+| `safe` | It is on a safe list. `safe_entry` says which entry. |
+| `list_not_chosen` | It is only on lists that you did not choose. `lists` has their names. |
+| `zone_off`, `direction_off` | You did not choose this zone or direction. |
+| `unknown_zone` | The device's address is in none of the networks that UniFi reports, such as a VPN client, or an IPv6 address that your internet provider hands out. |
+
+Look for `would_block` over a week or two before you decide to block anything:
+
+```sql
+SELECT target, lists, zone, count(*) AS times FROM "log_sentry_control"
+WHERE decision = 'would_block' GROUP BY target, lists, zone ORDER BY times DESC
+```
+
+- **It does not slow your network.** log-sentry reads the settings of the gateway once an hour, and compares addresses on your own computer.
+- **UniFi's own lists:** UniFi Network 11 can load a list from a web address under its network lists. Its API does not offer that yet, so log-sentry cannot set it up for you.
+
+### Try it without a gateway
+
+`log-sentry-unifi-sim` imitates the firewall part of the UniFi Network API. It also accepts changes, so future versions can be tested without touching a real gateway. It listens on this computer only:
+
+```sh
+cargo run -p log-sentry-unifi-sim
+UNIFI_URL=http://127.0.0.1:8443 UNIFI_API_KEY=imitation \
+  sentry-cli control check --config control.example.yaml
+```
+
 ## Triage
 
 The model gets one case at a time and answers with a verdict (`benign`, `suspicious`, `malicious` or `insufficient_evidence`), a severity, a confidence, evidence, an explanation and next checks.
@@ -287,6 +388,8 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli run --once` | Scans once. Exits with 0 only if every check and alert output worked. |
 | `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
 | `sentry-cli rules` | Keeps the Sigma rules in OpenObserve up to date. See [Sigma rules](#sigma-rules). |
+| `sentry-cli control check` | Connects to the firewall, and shows its zones and where the rules would go. Exits with 0 only if it has all the zones in your settings. See [Firewall control](#firewall-control). |
+| `sentry-cli control audit` | Records once an hour what the firewall should block, without changing it. `--once` runs it once. |
 | `sentry-cli replay` | Tests the installed rules with real traffic. See [Test the rules](#test-the-rules). |
 | `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
 | `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
@@ -300,10 +403,15 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `LOG_SENTRY_SERVER_URL` | `http://127.0.0.1:11434` |
 | `LOG_SENTRY_MODEL` | `hf.co/fdtn-ai/Foundation-Sec-8B-Reasoning-Q8_0-GGUF:Q8_0` |
 | `LOG_SENTRY_STATE_DIR` | `state` (`/state` in the container) |
-| `OPENOBSERVE_URL`, `OPENOBSERVE_USER` | none, needed by `run` |
-| `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` |
+| `OPENOBSERVE_URL`, `OPENOBSERVE_USER` | none, needed by `run` and `control audit` |
+| `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` and `control audit` |
 | `OPENOBSERVE_ORG` | `default` |
 | `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
+| `UNIFI_URL` | none, needed by `control` |
+| `UNIFI_API_KEY_FILE` or `UNIFI_API_KEY` | none, needed by `control` |
+| `UNIFI_CERT_SHA256` | none, needed if the system does not trust the gateway's certificate |
+| `UNIFI_SITE` | the only site, or the default one |
+| `LOG_SENTRY_CONTROL_CONFIG` | `control.local.yaml` |
 | `OPENOBSERVE_RULES_USER` | none, needed by `rules` |
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
@@ -363,6 +471,16 @@ A detection module lets log-sentry run its rules in one kind of log store. OpenO
 A new module implements two traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, and `DetectionModule` installs and runs them. `crates/log-sentry-detection/tests/module.rs` has a small example. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
 
 Only the rules are behind this interface. The checks and the hourly review in `sentry-detect`, the results in `llm_triage` and `sentry-cli replay` still work with OpenObserve only.
+
+### Control modules
+
+A control module lets log-sentry work with one kind of firewall. UniFi is the first. Juniper, Cisco or Palo Alto would each get a crate of their own.
+
+| Crate | What it does |
+|---|---|
+| `log-sentry-control` | Everything that does not depend on the firewall: the settings, the safe lists, the place among the user's rules, and audit mode. |
+| `log-sentry-unifi` | The module for UniFi gateways. It implements the `Firewall` trait, which can only read. |
+| `log-sentry-unifi-sim` | The imitation of the UniFi API, for tests. It is not in the released program. |
 
 ### Fuzzing
 

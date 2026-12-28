@@ -8,3 +8,6 @@
 # Private notes about the network, for the model.
 /context/devices
 *.local.md
+
+# Your own settings for sentry-cli control.
+*.local.yaml
