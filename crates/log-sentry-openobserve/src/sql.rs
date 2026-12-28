@@ -7,6 +7,11 @@ use log_sentry_detection::{Domain, Mac};
 /// Matches private, loopback, link-local and multicast addresses.
 const PRIVATE: &str = r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|22[4-9]\.|23[0-9]\.|255\.|::1$|[fF][cCdDfF]|[fF][eE][89aAbB])";
 
+/// Matches the start of a firewall line whose rule drops or rejects. UniFi puts
+/// that in the rule's name, such as `[LAN_WAN-D-10000]`. The description after it
+/// is free text, so nothing behind the first "=" is looked at.
+pub(crate) const DROPPED: &str = r"^[^=]*\[[^\]=]*-[DR]-[0-9]+\]";
+
 /// A value that is safe to put into a query.
 ///
 /// Values from logs are untrusted, so there is no variant for free text: they
@@ -19,6 +24,7 @@ pub enum Param<'a> {
     Mac(&'a Mac),
     Domain(&'a Domain),
     PrivatePattern,
+    DroppedPattern,
 }
 
 impl fmt::Display for Param<'_> {
@@ -38,6 +44,7 @@ impl fmt::Display for Param<'_> {
             Self::Domain(value) => write!(f, "'{}'", value.as_str()),
             Self::Mac(value) => write!(f, "'{value}'"),
             Self::PrivatePattern => write!(f, "'{PRIVATE}'"),
+            Self::DroppedPattern => write!(f, "'{DROPPED}'"),
         }
     }
 }

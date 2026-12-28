@@ -353,8 +353,9 @@ fn is_safe(name: &str, value: &str) -> bool {
         "mac" => quoted.is_some_and(|text| {
             text.len() == 17 && text.bytes().all(|b| b == b':' || b.is_ascii_hexdigit())
         }),
-        // A constant that log text has no part in.
+        // Constants that log text has no part in.
         "private" => quoted.is_some_and(|text| text.starts_with("^(10") && !text.contains('\'')),
+        "dropped" => quoted.is_some_and(|text| text.starts_with("^[^=]*") && !text.contains('\'')),
         _ => false,
     }
 }

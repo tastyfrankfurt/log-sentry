@@ -171,6 +171,68 @@ async fn rules_run_in_a_real_openobserve() {
     assert_eq!(status, vec![RuleStatus::Missing; rules.len()]);
 }
 
+/// The lines of a firewall rule only say in the rule's name what happened.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn dropped_firewall_lines_count_as_blocked() {
+    const SCANNER: &str = "192.168.7.4";
+    const TARGET: &str = "198.51.100.44";
+    let module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let time = (now / MINUTE - 5) * MINUTE;
+
+    let line = |start: &str, source_port: u16, port: u16| {
+        json!({ "_timestamp": time, "log_type": "firewall", "src_ip": SCANNER,
+            "dst_ip": TARGET, "dst_port": port,
+            "message": format!("{start} IN=br0 OUT=eth8 MAC=aa SRC={SCANNER} DST={TARGET} LEN=60 \
+                PROTO=UDP SPT={source_port} DPT={port} LEN=40") })
+    };
+    let mut lines: Vec<_> = (1..=10)
+        .map(|port| line("[LAN_WAN-D-10000] DESCR=\"Block\"", 5000, port))
+        .collect();
+    lines.extend([
+        line("[LAN_WAN-R-10001] DESCR=\"Block\"", 5000, 11),
+        // The description looks like the name of a rule that drops.
+        line("[LAN_WAN-A-10002] DESCR=\"[X-D-1] Allow\"", 5000, 12),
+        // An answer to mDNS.
+        line("[LAN_WAN-D-10000] DESCR=\"Block\"", 5353, 13),
+        line("no name", 5000, 14),
+    ]);
+    logs.write("unifi", &lines).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: now - HOUR,
+        end: now,
+    };
+    let rows = module.connections(range, 1000).await.unwrap().rows;
+    let mut found: Vec<_> = rows
+        .iter()
+        .filter(|row| row.src_ip.as_deref() == Some(SCANNER))
+        .map(|row| (row.dst_port.unwrap(), row.action.as_str()))
+        .collect();
+    found.sort_unstable();
+    let mut expected: Vec<_> = (1..=11).map(|port| (port, "denied")).collect();
+    expected.extend([(12, "allowed"), (14, "allowed")]);
+    assert_eq!(found, expected);
+
+    let scan = sigma(
+        5,
+        "firewall",
+        "  selection:\n    action: denied\n  timeframe: 24h\n  \
+         condition: selection | count(dst_port) by src_ip > 10\n",
+    );
+    let archive = Archive {
+        commit: "c".into(),
+        files: vec![scan],
+    };
+    let rules = convert(&archive, &SqlConverter::new().unwrap()).rules;
+    let matches = module.search(&rules[0], range, 10).await.unwrap();
+    assert!(matches.iter().any(|row| row["device"] == SCANNER));
+}
+
 /// Runs every search of the review, for a device and for an attacker.
 #[tokio::test]
 #[ignore = "needs a throwaway OpenObserve"]
@@ -196,6 +258,9 @@ async fn the_review_reads_a_real_openobserve() {
         cef("200|Threat Detected", &format!("src={ATTACKER} dst={HOME}")),
         json!({ "_timestamp": time, "log_type": "firewall", "src_ip": ATTACKER,
             "dst_ip": HOME, "dst_port": 8443, "message": "allowed" }),
+        json!({ "_timestamp": time - 1, "log_type": "firewall", "src_ip": ATTACKER,
+            "dst_ip": HOME, "dst_port": 23, "message": format!("[WAN_LAN-D-10000] DESCR=\"x\" \
+                IN=eth8 OUT=br0 MAC=aa SRC={ATTACKER} DST={HOME} PROTO=TCP SPT=5000 DPT=23") }),
     ];
     logs.write("unifi", &connections).await.unwrap();
     let lookup = json!({ "_timestamp": time, "timestamp": "T", "action": "query",
@@ -231,12 +296,13 @@ async fn the_review_reads_a_real_openobserve() {
             .any(|test| test.rule_id == "review" && test.device == HOME)
     );
 
-    let expected = Blocked {
+    // One in each form that UniFi has.
+    let expected = ["3389", "23"].map(|port| Blocked {
         dst_ip: Some(HOME.into()),
-        dst_port: Some("3389".into()),
+        dst_port: Some(port.into()),
         protocol: Some("TCP".into()),
-    };
-    assert_eq!(logs.blocked(attacker, range, 10).await.unwrap(), [expected]);
+    });
+    assert_eq!(logs.blocked(attacker, range, 10).await.unwrap(), expected);
     let allowed = logs.allowed(attacker, range, 10).await.unwrap();
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0].dst_ip.as_deref(), Some(HOME));
@@ -248,6 +314,7 @@ async fn the_review_reads_a_real_openobserve() {
         let target = Target::parse(target).unwrap();
         let contacts = logs.contacts(&target, range, 10).await.unwrap();
         assert_eq!(contacts[0].device.as_deref(), Some(device));
+        assert_eq!(contacts[0].times, 1);
     }
     let lookups = logs
         .lookups_near(HOME.parse().unwrap(), time, MINUTE, 10)

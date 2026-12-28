@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 const WORDS: &str = "select max min _timestamp as first_seen client device domain target qtype \
     detail count matches rule_id rule_title rule_level rule_author rule_about rule_url source_stream from \
     where action and or not group by coalesce src_ip split_part message dst_ip cast dst_port \
-    varchar log_type pihole unifi ilike like is null true false in e case when then else end try_cast as \
+    varchar log_type pihole unifi ilike like re_match is null true false in e case when then else end try_cast as \
     bigint distinct counted sum last_seen";
 
 #[derive(Debug, Arbitrary)]

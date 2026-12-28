@@ -65,7 +65,10 @@ impl ReviewLogs for OpenObserveClient {
             let sql = match target {
                 Target::Address(address) => render(
                     TARGET_FIREWALL_SQL,
-                    &[("address", Param::Address(*address))],
+                    &[
+                        ("address", Param::Address(*address)),
+                        ("dropped", Param::DroppedPattern),
+                    ],
                 ),
                 Target::Domain(domain) => {
                     render(TARGET_DNS_SQL, &[("domain", Param::Domain(domain))])
@@ -82,7 +85,13 @@ impl ReviewLogs for OpenObserveClient {
         limit: usize,
     ) -> ModuleFuture<'_, Vec<Allowed>> {
         Box::pin(async move {
-            let sql = render(DEVICE_FIREWALL_SQL, &[("device", Param::Address(source))]);
+            let sql = render(
+                DEVICE_FIREWALL_SQL,
+                &[
+                    ("device", Param::Address(source)),
+                    ("dropped", Param::DroppedPattern),
+                ],
+            );
             Ok(self.rows(&sql, range, limit).await?)
         })
     }
@@ -94,20 +103,17 @@ impl ReviewLogs for OpenObserveClient {
         limit: usize,
     ) -> ModuleFuture<'_, Vec<Blocked>> {
         Box::pin(async move {
-            let sql = render(DEVICE_BLOCKED_SQL, &[("device", Param::Address(source))]);
+            let sql = render(
+                DEVICE_BLOCKED_SQL,
+                &[
+                    ("device", Param::Address(source)),
+                    ("dropped", Param::DroppedPattern),
+                ],
+            );
             let rows: Vec<Message> = self.rows(&sql, range, limit).await?;
             Ok(rows
                 .iter()
-                // A name that looks like a field makes the source unclear.
-                .filter(|row| address(&row.message, "UNIFIsrcClientIp") == Some(source))
-                .map(|row| {
-                    let field = |key| cef::field(&row.message, key).map(str::to_owned);
-                    Blocked {
-                        dst_ip: field("UNIFIdstDeviceIp"),
-                        dst_port: field("dpt"),
-                        protocol: field("proto"),
-                    }
-                })
+                .filter_map(|row| blocked(&row.message, source))
                 .collect())
         })
     }
@@ -154,7 +160,57 @@ impl ReviewLogs for OpenObserveClient {
     }
 }
 
+/// Reads a blocked connection from `source`, in either form that UniFi has.
+fn blocked(message: &str, source: IpAddr) -> Option<Blocked> {
+    if message.starts_with("0|") {
+        // A name that looks like a field makes the source unclear.
+        if address(message, "UNIFIsrcClientIp") != Some(source) {
+            return None;
+        }
+        let field = |key| cef::field(message, key).map(str::to_owned);
+        return Some(Blocked {
+            dst_ip: field("UNIFIdstDeviceIp"),
+            dst_port: field("dpt"),
+            protocol: field("proto"),
+        });
+    }
+    // The description of the rule comes first and is free text, so the last
+    // value counts.
+    let field = |key: &str| {
+        let mut words = message.split(' ').rev();
+        words.find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+    };
+    if field("SRC")?.parse() != Ok(source) {
+        return None;
+    }
+    Some(Blocked {
+        dst_ip: field("DST").map(str::to_owned),
+        dst_port: field("DPT").map(str::to_owned),
+        protocol: field("PROTO").map(str::to_owned),
+    })
+}
+
 /// The address in a field of a CEF message.
 fn address(message: &str, key: &str) -> Option<IpAddr> {
     cef::field(message, key)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_a_firewall_rule_dropped() {
+        let source = "192.168.1.20".parse().unwrap();
+        let line = "[LAN_WAN-D-10000] DESCR=\"no SRC=192.168.1.9 DPT=1 here\" IN=br0 OUT= MAC= \
+                    SRC=192.168.1.20 DST=198.51.100.9 LEN=60 PROTO=TCP SPT=5000 DPT=23 LEN=40";
+        let expected = Blocked {
+            dst_ip: Some("198.51.100.9".into()),
+            dst_port: Some("23".into()),
+            protocol: Some("TCP".into()),
+        };
+        assert_eq!(blocked(line, source), Some(expected));
+        assert_eq!(blocked(line, "192.168.1.9".parse().unwrap()), None);
+        assert_eq!(blocked("", source), None);
+    }
 }
