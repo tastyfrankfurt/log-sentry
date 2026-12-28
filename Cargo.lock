@@ -1248,11 +1248,11 @@ name = "log-sentry-control"
 version = "0.2.0"
 dependencies = [
  "log-sentry-detection",
+ "log-sentry-openobserve",
  "log-sentry-unifi",
  "log-sentry-unifi-sim",
  "secrecy",
  "sentry-core",
- "sentry-detect",
  "serde",
  "serde_json",
  "tempfile",
@@ -1293,7 +1293,6 @@ dependencies = [
  "rsigma-parser",
  "secrecy",
  "sentry-core",
- "sentry-detect",
  "serde",
  "serde_json",
  "tar",
@@ -2078,11 +2077,11 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "sentry-alert"
 version = "0.2.0"
 dependencies = [
+ "log-sentry-openobserve",
  "reqwest",
  "rumqttc",
  "secrecy",
  "sentry-core",
- "sentry-detect",
  "serde",
  "serde_json",
  "tempfile",
@@ -2133,8 +2132,7 @@ dependencies = [
 name = "sentry-detect"
 version = "0.2.0"
 dependencies = [
- "reqwest",
- "secrecy",
+ "log-sentry-openobserve",
  "sentry-core",
  "serde",
  "serde_json",
@@ -2170,7 +2168,6 @@ dependencies = [
  "log-sentry-openobserve",
  "secrecy",
  "sentry-core",
- "sentry-detect",
  "serde",
  "serde_json",
  "tempfile",

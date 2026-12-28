@@ -21,7 +21,7 @@ jobs:
         with:
           tool: cargo-audit,cargo-deny
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --exclude sentry-fuzz --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # Lints must be fixed, not silenced. Tests in crates/*/tests are exempt,
       # and clippy.toml already relaxes the rules for unit tests.
       - name: Reject silenced lints
@@ -36,6 +36,35 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo audit
       - run: cargo deny check
+
+  # Runs the module and the checks against a real OpenObserve with made-up logs.
+  openobserve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: openobserve/openobserve:v1.3.0@sha256:8a7a4e2ea1b7e5ca8b38291e16921ac6c141c2f7370ce45b00e0eb8225c048b9
+      TEST_OPENOBSERVE_URL: http://127.0.0.1:5080
+      TEST_OPENOBSERVE_USER: test@example.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Start OpenObserve
+        run: |
+          # It asks for upper and lower case, a digit and a special character.
+          password="Aa1#$(openssl rand -hex 16)"
+          echo "TEST_OPENOBSERVE_PASSWORD=$password" >> "$GITHUB_ENV"
+          docker run --detach --name openobserve --publish 127.0.0.1:5080:5080 \
+            --env ZO_ROOT_USER_EMAIL="$TEST_OPENOBSERVE_USER" \
+            --env ZO_ROOT_USER_PASSWORD="$password" \
+            --env ZO_TELEMETRY=false "$IMAGE"
+          curl --silent --fail --output /dev/null --retry 60 --retry-delay 1 \
+            --retry-all-errors "$TEST_OPENOBSERVE_URL/healthz"
+      - run: cargo test --locked -p sentry-detect --test detectors -- --ignored
+      - run: cargo test --locked -p log-sentry-openobserve --test real -- --ignored
+      - if: failure()
+        run: docker logs --tail 100 openobserve
 
   image:
     runs-on: ubuntu-latest
@@ -59,7 +88,7 @@ jobs:
   # Publishes a release when the version in Cargo.toml changes on main and the
   # checks above have passed. Does nothing if that version is already released.
   release:
-    needs: [checks, image]
+    needs: [checks, image, openobserve]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30

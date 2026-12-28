@@ -1,12 +1,13 @@
 use std::{collections::HashSet, net::IpAddr};
 
+use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
 use super::{MAX_CASE_LINES, is_private, one_line};
 use crate::{
-    Detector, DetectorFuture, OpenObserveClient, SearchError, cef,
+    Detector, DetectorFuture, cef,
     sql::{Mac, Param, render},
 };
 

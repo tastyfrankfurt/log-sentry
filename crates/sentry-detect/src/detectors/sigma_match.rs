@@ -4,13 +4,14 @@ use std::{
     time::Duration,
 };
 
+use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{Case, RuleInfo, TimeRange};
 use serde::Deserialize;
 use tracing::{info, warn};
 
 use super::{MAX_CASE_LINES, ips_alert, one_line};
 use crate::{
-    Detector, DetectorFuture, LinesFuture, OpenObserveClient, SearchError, WidenFuture, cef,
+    Detector, DetectorFuture, LinesFuture, WidenFuture, cef,
     sql::{Domain, Param, render},
 };
 

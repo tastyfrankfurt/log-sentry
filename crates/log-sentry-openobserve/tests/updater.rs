@@ -11,9 +11,9 @@ use flate2::{Compression, write::GzEncoder};
 use log_sentry_detection::{
     Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert,
 };
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use log_sentry_openobserve::{OpenObserve, SqlConverter};
 use sentry_core::http::RetryPolicy;
-use sentry_detect::{Credentials, OpenObserveConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
@@ -75,6 +75,8 @@ struct World {
     searches: Vec<(&'static str, u16, Value)>,
     /// Pipelines with this text in the search are refused.
     refuse: Option<&'static str>,
+    /// How long a search takes.
+    delay: Duration,
 }
 
 impl World {
@@ -113,7 +115,9 @@ impl World {
                 .map_or((200, json!({ "hits": [] })), |(_, status, answer)| {
                     (*status, answer.clone())
                 });
-            return ResponseTemplate::new(status).set_body_json(answer);
+            return ResponseTemplate::new(status)
+                .set_body_json(answer)
+                .set_delay(self.delay);
         }
         if request.method.as_str() == "GET" {
             return ResponseTemplate::new(200).set_body_json(json!({ "list": self.pipelines }));
@@ -388,7 +392,7 @@ async fn a_rollback_lasts_until_updates_resume() {
         Err(UpdateError::Paused)
     ));
 
-    setup.updater.resume().unwrap();
+    setup.updater.resume().await.unwrap();
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(
         setup.world.lock().unwrap().installed(),
@@ -406,7 +410,7 @@ async fn a_disabled_rule_stays_off() {
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(setup.world.lock().unwrap().installed(), [&name(2)]);
 
-    assert!(setup.updater.enable(&id(1)).unwrap());
+    assert!(setup.updater.enable(&id(1)).await.unwrap());
     setup.updater.update(NOW, false).await.unwrap();
     assert_eq!(
         setup.world.lock().unwrap().installed(),
@@ -414,6 +418,70 @@ async fn a_disabled_rule_stays_off() {
     );
 }
 
+/// Waits until the update tries the rules on past logs.
+async fn trying(world: &Mutex<World>) {
+    while world.lock().unwrap().ranges.is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_update_keeps_what_the_user_did_in_the_meantime() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.archive = archive(&[
+            rule(1, "high", "one"),
+            rule(2, "high", "two"),
+            rule(3, "high", "three"),
+        ]);
+        world.ranges.clear();
+        world.delay = Duration::from_millis(300);
+    }
+
+    let (report, disabled) = tokio::join!(setup.updater.update(NOW, false), async {
+        trying(&setup.world).await;
+        setup.updater.disable(&id(1)).await
+    });
+
+    disabled.unwrap();
+    let report = report.unwrap();
+    assert_eq!(report.held_back.len(), 1);
+    assert_eq!(report.held_back[0].1, "you turned it off");
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(2), &name(3)]
+    );
+    assert!(setup.updater.state().unwrap().disabled.contains(&id(1)));
+}
+
+#[tokio::test]
+async fn an_update_does_not_undo_a_rollback() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    setup.world.lock().unwrap().archive =
+        archive(&[rule(1, "high", "one"), rule(3, "high", "three")]);
+    setup.updater.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.ranges.clear();
+        world.delay = Duration::from_millis(300);
+    }
+
+    let (update, rollback) = tokio::join!(setup.updater.update(NOW, false), async {
+        trying(&setup.world).await;
+        setup.updater.rollback().await
+    });
+
+    rollback.unwrap();
+    assert!(matches!(update, Err(UpdateError::Paused)));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(2)]
+    );
+    assert!(setup.updater.state().unwrap().paused);
+}
 #[test]
 fn says_why_a_rule_cannot_be_used() {
     let edit = |number: u8, from: &str, to: &str| {

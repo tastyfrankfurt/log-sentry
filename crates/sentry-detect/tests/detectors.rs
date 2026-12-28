@@ -6,11 +6,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use sentry_core::{Case, TimeRange};
-use sentry_detect::{
-    Credentials, Detector, IpsAlert, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PiholeBypass, ScanOptions, Scanner, SigmaMatch,
+use log_sentry_openobserve::{
+    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
 };
+use sentry_core::{Case, TimeRange};
+use sentry_detect::{Detector, IpsAlert, PiholeBypass, ScanOptions, Scanner, SigmaMatch};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 

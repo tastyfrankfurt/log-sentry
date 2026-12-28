@@ -8,12 +8,12 @@ use std::{
 
 use anyhow::Context;
 use clap::Args;
+use log_sentry_openobserve::{
+    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+};
 use sentry_alert::Alert;
 use sentry_core::{Case, DigestStore, Verdict};
-use sentry_detect::{
-    Credentials, Detector, IpsAlert, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
-    PiholeBypass, Scan, ScanOptions, Scanner, SigmaMatch,
-};
+use sentry_detect::{Detector, IpsAlert, PiholeBypass, Scan, ScanOptions, Scanner, SigmaMatch};
 use sentry_triage::{AnswerMode, ModelClient, Triage, preload, triage};
 use serde_json::{Value, json};
 use tracing::{error, info};

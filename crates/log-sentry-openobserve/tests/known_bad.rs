@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use log_sentry_detection::{KnownBad, known_lists};
 use log_sentry_openobserve::OpenObserve;
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use sentry_core::http::RetryPolicy;
-use sentry_detect::{Credentials, OpenObserveConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};

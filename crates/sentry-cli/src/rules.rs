@@ -13,7 +13,7 @@ use log_sentry_detection::{
     Sources, Updater, UpdaterOptions, known_lists,
 };
 use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
-use sentry_detect::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
@@ -138,7 +138,7 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
             ))?;
         }
         RulesCommand::Resume => {
-            updater.resume()?;
+            updater.resume().await?;
             print("Updates continue.")?;
         }
         RulesCommand::Disable { id } => {
@@ -153,7 +153,7 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         }
         RulesCommand::Enable { id } => {
             ensure!(
-                updater.enable(&id.to_ascii_lowercase())?,
+                updater.enable(&id.to_ascii_lowercase()).await?,
                 "you have not turned off a rule with the id {id}"
             );
             print("The next update can add the rule again.")?;

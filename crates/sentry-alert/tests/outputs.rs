@@ -3,11 +3,13 @@
 
 use std::{fs, path::Path, time::Duration};
 
+use log_sentry_openobserve::{
+    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+};
 use sentry_alert::{
     Alert, AlertError, AlertKind, Dispatcher, FileOutput, Output, OutputFuture, StreamOutput,
 };
 use sentry_core::{Assessment, Case, Severity, Verdict, http::RetryPolicy};
-use sentry_detect::{Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
