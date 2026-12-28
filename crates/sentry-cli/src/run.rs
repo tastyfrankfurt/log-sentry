@@ -117,7 +117,7 @@ pub async fn run(
     let detectors: Vec<Box<dyn Detector>> = vec![
         Box::new(IpsAlert),
         Box::new(PiholeBypass::new(args.allowed_resolvers)),
-        Box::new(SigmaMatch),
+        Box::new(SigmaMatch::new(logs.clone())),
     ];
     let runner = Runner {
         scanner: Scanner::new(logs.clone(), detectors, ScanOptions::default(), state_dir),

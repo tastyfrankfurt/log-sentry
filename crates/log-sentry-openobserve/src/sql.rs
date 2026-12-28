@@ -1,14 +1,18 @@
+//! Fills values from logs into searches, so that they cannot change them.
+
 use std::{fmt, net::IpAddr};
+
+use log_sentry_detection::Domain;
 
 /// Matches private, loopback, link-local and multicast addresses.
 const PRIVATE: &str = r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|22[4-9]\.|23[0-9]\.|255\.|::1$|[fF][cCdDfF]|[fF][eE][89aAbB])";
 
 /// A MAC address in lower case, such as `02:00:5e:00:53:01`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Mac(String);
+pub struct Mac(String);
 
 impl Mac {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let parts: Vec<&str> = text.split(':').collect();
         let valid = parts.len() == 6
             && parts
@@ -18,26 +22,12 @@ impl Mac {
     }
 }
 
-/// A domain name with only letters, digits, dots, hyphens and underscores.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Domain(String);
-
-impl Domain {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        let valid = (1..=253).contains(&text.len())
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-        valid.then(|| Self(text.to_owned()))
-    }
-}
-
 /// A value that is safe to put into a query.
 ///
 /// Values from logs are untrusted, so there is no variant for free text: they
 /// have to be parsed into one of these types first.
 #[derive(Debug, Clone)]
-pub(crate) enum Param<'a> {
+pub enum Param<'a> {
     Integer(i64),
     Address(IpAddr),
     Addresses(&'a [IpAddr]),
@@ -60,7 +50,7 @@ impl fmt::Display for Param<'_> {
                 }
                 Ok(())
             }
-            Self::Domain(value) => write!(f, "'{}'", value.0),
+            Self::Domain(value) => write!(f, "'{}'", value.as_str()),
             Self::Mac(value) => write!(f, "'{}'", value.0),
             Self::PrivatePattern => write!(f, "'{PRIVATE}'"),
         }
@@ -68,7 +58,7 @@ impl fmt::Display for Param<'_> {
 }
 
 /// Drops the comment lines and fills in each `{{name}}`.
-pub(crate) fn render(template: &str, params: &[(&str, Param<'_>)]) -> String {
+pub fn render(template: &str, params: &[(&str, Param<'_>)]) -> String {
     let mut sql = template
         .lines()
         .filter(|line| !line.trim_start().starts_with("--"))
@@ -89,9 +79,6 @@ mod tests {
     #[test]
     fn queries_do_not_look_like_an_sql_injection() {
         for sql in [
-            include_str!("../sql/bypass_devices.sql"),
-            include_str!("../sql/bypass_lines.sql"),
-            include_str!("../sql/device_addresses.sql"),
             include_str!("../sql/device_blocked.sql"),
             include_str!("../sql/device_dns.sql"),
             include_str!("../sql/device_firewall.sql"),
@@ -99,6 +86,7 @@ mod tests {
             include_str!("../sql/sigma_matches.sql"),
             include_str!("../sql/target_dns.sql"),
             include_str!("../sql/target_firewall.sql"),
+            include_str!("../sql/replay_tests.sql"),
         ] {
             assert!(!sql.to_lowercase().contains("concat"), "{sql}");
         }
@@ -116,15 +104,6 @@ mod tests {
             ],
         );
         assert_eq!(sql, "SELECT 5 IN ('10.0.0.1', 'fd00::1') OR ''");
-    }
-
-    #[test]
-    fn only_accepts_plain_domain_names() {
-        assert!(Domain::parse("_dmarc.a-b.example").is_some());
-        for text in ["", "a'b.example", "a b", "a\\b", "b\u{fc}cher.example"] {
-            assert_eq!(Domain::parse(text), None, "{text}");
-        }
-        assert_eq!(Domain::parse(&"a".repeat(254)), None);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod kql;
 mod list;
 mod module;
 mod network;
+mod review;
 mod rule;
 mod sentinel;
 mod sigma;
@@ -31,6 +32,10 @@ pub use module::{
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
 pub use network::Network;
+pub use review::{
+    Allowed, Blocked, Contact, Domain, NearLookup, ReviewLogs, RuleMatch, RuleMatches, RuleTest,
+    Target,
+};
 pub use rule::{Conversion, Details, Level, Origin, Rule, Skipped};
 pub use sentinel::{Sentinel, convert_sentinel};
 pub use sigma::convert;

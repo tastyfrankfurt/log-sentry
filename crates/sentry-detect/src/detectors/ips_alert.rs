@@ -1,22 +1,20 @@
 use std::{collections::HashSet, net::IpAddr};
 
-use log_sentry_openobserve::{OpenObserveClient, SearchError};
+use log_sentry_detection::{ModuleError, ReviewLogs};
+use log_sentry_openobserve::{
+    ADDRESS_FIELDS, OpenObserveClient, cef,
+    sql::{Mac, Param, render},
+};
 use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
 use super::{MAX_CASE_LINES, is_private, one_line};
-use crate::{
-    Detector, DetectorFuture, cef,
-    sql::{Mac, Param, render},
-};
+use crate::{Detector, DetectorFuture};
 
-const ALERTS_SQL: &str = include_str!("../../sql/ips_alerts.sql");
 const ADDRESSES_SQL: &str = include_str!("../../sql/device_addresses.sql");
-const DNS_SQL: &str = include_str!("../../sql/device_dns.sql");
 
 const SIGNATURE: &str = "UNIFIipsSignatureId";
-const ADDRESS_FIELDS: [&str; 4] = ["src", "UNIFIsrcClientIp", "dst", "UNIFIdstClientIp"];
 const MAC_FIELDS: [&str; 2] = ["UNIFIsrcClientMac", "UNIFIdstClientMac"];
 
 const MAX_ALERTS: usize = 1000;
@@ -31,26 +29,10 @@ const ADDRESS_LOOKBACK: i64 = 24 * 60 * MINUTE;
 pub struct IpsAlert;
 
 #[derive(Deserialize)]
-struct Alert {
-    #[serde(rename = "_timestamp")]
-    time: i64,
-    message: String,
-}
-
-#[derive(Deserialize)]
 struct AddressRow {
     client_ip: Option<String>,
     #[serde(default)]
     message: String,
-}
-
-#[derive(Deserialize)]
-struct DnsRow {
-    domain: String,
-    #[serde(default)]
-    qtype: String,
-    queries: u64,
-    first_seen: String,
 }
 
 impl IpsAlert {
@@ -58,24 +40,22 @@ impl IpsAlert {
         &self,
         client: &OpenObserveClient,
         range: TimeRange,
-    ) -> Result<Vec<Case>, SearchError> {
+    ) -> Result<Vec<Case>, ModuleError> {
         // The DNS queries after an alert have to exist before it is handled,
         // so this detector runs ten minutes behind.
         let range = TimeRange {
             start: range.start.saturating_sub(DNS_WINDOW),
             end: range.end.saturating_sub(DNS_WINDOW),
         };
-        let alerts = client
-            .search(&render(ALERTS_SQL, &[]), range, MAX_ALERTS)
-            .await?;
-        if alerts.truncated {
+        let (alerts, truncated) = client.ips_alerts(range, MAX_ALERTS).await?;
+        if truncated {
             warn!(MAX_ALERTS, "too many IPS alerts, the oldest are left out");
         }
 
         // Alerts are newest first, so this keeps the latest of each kind.
         let mut keys = HashSet::new();
         let mut cases = Vec::new();
-        for alert in alerts.parse::<Alert>()? {
+        for alert in alerts {
             let device = Device::from_alert(&alert.message);
             let mut key = format!(
                 "{} {}",
@@ -167,7 +147,7 @@ impl Device {
         &self,
         client: &OpenObserveClient,
         alert_time: i64,
-    ) -> Result<Option<IpAddr>, SearchError> {
+    ) -> Result<Option<IpAddr>, ModuleError> {
         let mac = match self {
             Self::Address(address) => return Ok(Some(*address)),
             Self::Unknown => return Ok(None),
@@ -192,56 +172,16 @@ impl Device {
     }
 }
 
-/// The latest IPS alerts that name the device, around a time.
-pub(super) async fn lines_about(
-    client: &OpenObserveClient,
+/// What the device looked up around a time, closest first.
+pub(super) async fn dns_lines(
+    logs: &dyn ReviewLogs,
     device: IpAddr,
     time: i64,
     window: i64,
     limit: usize,
-) -> Result<Vec<String>, SearchError> {
-    let range = TimeRange {
-        start: time.saturating_sub(window),
-        end: time.saturating_add(window),
-    };
-    let rows = client
-        .search(&render(ALERTS_SQL, &[]), range, MAX_ALERTS)
-        .await?;
+) -> Result<Vec<String>, ModuleError> {
+    let rows = logs.lookups_near(device, time, window, limit).await?;
     Ok(rows
-        .parse::<Alert>()?
-        .iter()
-        .filter(|alert| {
-            ADDRESS_FIELDS.iter().any(|key| {
-                cef::field(&alert.message, key).and_then(|text| text.parse().ok()) == Some(device)
-            })
-        })
-        .take(limit)
-        .map(|alert| one_line(&alert.message))
-        .collect())
-}
-
-/// What the device looked up around a time, closest first.
-pub(super) async fn dns_lines(
-    client: &OpenObserveClient,
-    device: IpAddr,
-    alert_time: i64,
-    window: i64,
-    limit: usize,
-) -> Result<Vec<String>, SearchError> {
-    let range = TimeRange {
-        start: alert_time.saturating_sub(window),
-        end: alert_time.saturating_add(window),
-    };
-    let sql = render(
-        DNS_SQL,
-        &[
-            ("device", Param::Address(device)),
-            ("alert_time", Param::Integer(alert_time)),
-        ],
-    );
-    let rows = client.search(&sql, range, limit).await?;
-    Ok(rows
-        .parse::<DnsRow>()?
         .into_iter()
         .map(|row| {
             one_line(&format!(

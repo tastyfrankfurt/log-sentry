@@ -32,3 +32,19 @@ fn is_private(address: IpAddr) -> bool {
         IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// UniFi reports `SELECT` with `CONCAT` in a request as a possible SQL
+    /// injection, so log-sentry would raise the alerts that it then reads.
+    #[test]
+    fn queries_do_not_look_like_an_sql_injection() {
+        for sql in [
+            include_str!("../../sql/bypass_devices.sql"),
+            include_str!("../../sql/bypass_lines.sql"),
+            include_str!("../../sql/device_addresses.sql"),
+        ] {
+            assert!(!sql.to_lowercase().contains("concat"), "{sql}");
+        }
+    }
+}

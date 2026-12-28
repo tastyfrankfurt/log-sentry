@@ -4,23 +4,13 @@ use std::{
     time::Duration,
 };
 
-use log_sentry_openobserve::{OpenObserveClient, SearchError};
+use log_sentry_detection::{ModuleError, ReviewLogs, RuleMatch, RuleTest, Target};
+use log_sentry_openobserve::OpenObserveClient;
 use sentry_core::{Case, RuleInfo, TimeRange};
-use serde::Deserialize;
 use tracing::{info, warn};
 
-use super::{MAX_CASE_LINES, ips_alert, one_line};
-use crate::{
-    Detector, DetectorFuture, LinesFuture, WidenFuture, cef,
-    sql::{Domain, Param, render},
-};
-
-const MATCHES_SQL: &str = include_str!("../../sql/sigma_matches.sql");
-const REPLAY_SQL: &str = include_str!("../../sql/replay_tests.sql");
-const TARGET_DNS_SQL: &str = include_str!("../../sql/target_dns.sql");
-const TARGET_FIREWALL_SQL: &str = include_str!("../../sql/target_firewall.sql");
-const DEVICE_BLOCKED_SQL: &str = include_str!("../../sql/device_blocked.sql");
-const DEVICE_FIREWALL_SQL: &str = include_str!("../../sql/device_firewall.sql");
+use super::{MAX_CASE_LINES, ips_alert, is_private, one_line};
+use crate::{Detector, DetectorFuture, LinesFuture, WidenFuture};
 
 const MAX_ROWS: usize = 5000;
 /// The most cases in one review, so that a flood of matches cannot keep the
@@ -45,85 +35,38 @@ const MAX_FIREWALL_LINES: usize = 10;
 const MAX_BLOCKED_ROWS: usize = 1000;
 const MAX_BLOCKED_LINES: usize = 10;
 
-/// Reviews what the Sigma rules in OpenObserve matched, once an hour.
-#[derive(Debug, Clone, Default)]
-pub struct SigmaMatch;
-
-#[derive(Deserialize)]
-struct Match {
-    rule_id: String,
-    device: Option<String>,
-    target: Option<String>,
-    detail: Option<String>,
-    title: String,
-    level: String,
-    author: String,
-    about: Option<String>,
-    url: String,
-    source_stream: String,
-    matches: u64,
-    last_seen: i64,
+/// Reviews what the rules matched, once an hour.
+#[derive(Debug)]
+pub struct SigmaMatch {
+    logs: Box<dyn ReviewLogs>,
 }
 
-/// A test of a rule by `sentry-cli replay`.
-#[derive(Deserialize)]
-struct RuleTest {
-    rule_id: String,
-    device: String,
-    /// Empty if the rule counts, because its matches have no target.
-    target: String,
-    started_at: i64,
-    ended_at: i64,
-}
-
-impl RuleTest {
-    /// Whether this test caused the match. It has to be the same rule, device
-    /// and target, so that a test does not hide anything else.
-    fn caused(&self, found: &Match) -> bool {
-        self.rule_id == found.rule_id
-            && Some(&self.device) == found.device.as_ref()
-            && found
-                .target
-                .as_deref()
-                .unwrap_or_default()
-                .eq_ignore_ascii_case(&self.target)
-            && (self.started_at..=self.ended_at).contains(&found.last_seen)
-    }
-}
-
-#[derive(Deserialize)]
-struct Blocked {
-    message: String,
-}
-
-/// Something that was seen a number of times.
-#[derive(Deserialize)]
-struct Seen {
-    device: Option<String>,
-    dst_ip: Option<String>,
-    dst_port: Option<u16>,
-    times: u64,
-    first_seen: i64,
+/// Whether this test caused the match. It has to be the same rule, device
+/// and target, so that a test does not hide anything else.
+fn caused(test: &RuleTest, found: &RuleMatch) -> bool {
+    test.rule_id == found.rule_id
+        && Some(&test.device) == found.device.as_ref()
+        && found
+            .target
+            .as_deref()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case(&test.target)
+        && (test.started_at..=test.ended_at).contains(&found.last_seen)
 }
 
 impl SigmaMatch {
-    async fn find(
-        &self,
-        client: &OpenObserveClient,
-        range: TimeRange,
-    ) -> Result<Vec<Case>, SearchError> {
+    pub fn new(logs: impl ReviewLogs + 'static) -> Self {
+        Self {
+            logs: Box::new(logs),
+        }
+    }
+
+    async fn find(&self, range: TimeRange) -> Result<Vec<Case>, ModuleError> {
         let range = TimeRange {
             start: range.start.saturating_sub(DELAY),
             end: range.end.saturating_sub(DELAY),
         };
-        let found = match client
-            .search(&render(MATCHES_SQL, &[]), range, MAX_ROWS)
-            .await
-        {
-            // The stream only exists after the first match.
-            Err(error) if error.is_missing_stream() => return Ok(Vec::new()),
-            found => found?,
-        };
+        let found = self.logs.matches(range, MAX_ROWS).await?;
         if found.truncated {
             warn!(
                 MAX_ROWS,
@@ -131,11 +74,16 @@ impl SigmaMatch {
             );
         }
 
-        let mut found = found.parse::<Match>()?;
+        let mut found = found.rows;
         if !found.is_empty() {
-            let tests = rule_tests(client, range).await?;
+            // The tests that can have caused a match in this range.
+            let around = TimeRange {
+                start: range.start.saturating_sub(TEST_TIME),
+                end: range.end.saturating_add(TEST_TIME),
+            };
+            let tests = self.logs.rule_tests(around, MAX_ROWS).await?;
             let before = found.len();
-            found.retain(|row| !tests.iter().any(|test| test.caused(row)));
+            found.retain(|row| !tests.iter().any(|test| caused(test, row)));
             let left_out = before - found.len();
             if left_out > 0 {
                 info!(left_out, "left out matches that a test of the rules caused");
@@ -199,8 +147,8 @@ impl Detector for SigmaMatch {
         "sigma_match"
     }
 
-    fn detect<'a>(&'a self, client: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a> {
-        Box::pin(self.find(client, range))
+    fn detect<'a>(&'a self, _: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a> {
+        Box::pin(self.find(range))
     }
 
     fn interval(&self) -> Duration {
@@ -211,45 +159,26 @@ impl Detector for SigmaMatch {
         MAX_CASES
     }
 
-    fn enrich<'a>(&'a self, client: &'a OpenObserveClient, case: &'a mut Case) -> LinesFuture<'a> {
+    fn enrich<'a>(&'a self, _: &'a OpenObserveClient, case: &'a mut Case) -> LinesFuture<'a> {
         Box::pin(async move {
-            let related = related(client, case, NEAR).await?;
+            let related = related(self.logs.as_ref(), case, NEAR).await?;
             case.lines.extend(related);
             Ok(())
         })
     }
 
-    fn widen<'a>(&'a self, client: &'a OpenObserveClient, case: &'a mut Case) -> WidenFuture<'a> {
+    fn widen<'a>(&'a self, _: &'a OpenObserveClient, case: &'a mut Case) -> WidenFuture<'a> {
         Box::pin(async move {
             let mut wider = Case {
                 lines: own_lines(case),
                 ..case.clone()
             };
-            let related = related(client, &wider, WIDE).await?;
+            let related = related(self.logs.as_ref(), &wider, WIDE).await?;
             wider.lines.extend(related);
             let changed = wider.lines != case.lines;
             *case = wider;
             Ok(changed)
         })
-    }
-}
-
-/// The tests that can have caused a match in `range`.
-async fn rule_tests(
-    client: &OpenObserveClient,
-    range: TimeRange,
-) -> Result<Vec<RuleTest>, SearchError> {
-    let range = TimeRange {
-        start: range.start.saturating_sub(TEST_TIME),
-        end: range.end.saturating_add(TEST_TIME),
-    };
-    match client
-        .search(&render(REPLAY_SQL, &[]), range, MAX_ROWS)
-        .await
-    {
-        // The stream only exists after the first test.
-        Err(error) if error.is_missing_stream() => Ok(Vec::new()),
-        found => found?.parse(),
     }
 }
 
@@ -263,52 +192,58 @@ fn own_lines(case: &Case) -> Vec<String> {
         .collect()
 }
 
-/// Other logs about the device and the target. The searches are fixed, and
-/// log text only gets into them as a checked address or domain name.
+/// Other logs about the device and the target. Log text only gets into the
+/// searches as a checked address or domain name.
 async fn related(
-    client: &OpenObserveClient,
+    logs: &dyn ReviewLogs,
     case: &Case,
     window: i64,
-) -> Result<Vec<String>, SearchError> {
+) -> Result<Vec<String>, ModuleError> {
+    let time = case.last_seen;
     let mut lines = Vec::new();
-    if let Some(target) = &case.target {
-        lines.extend(target_lines(client, target, case.last_seen).await?);
+    let target = case.target.as_deref().and_then(Target::parse);
+    if let (Some(target), Some(text)) = (&target, &case.target) {
+        lines.extend(target_lines(logs, target, text, time).await?);
     }
-    if let Some(device) = case.device {
-        lines.extend(
-            ips_alert::lines_about(client, device, case.last_seen, window, MAX_IPS_LINES).await?,
-        );
-        lines.extend(blocked_lines(client, device, case.last_seen, window).await?);
-        lines.extend(firewall_lines(client, device, case.last_seen, window).await?);
+    let source = case.device.or(match target {
+        // An attack from the internet has no device. Its target is the attacker.
+        Some(Target::Address(address)) if !is_private(address) => Some(address),
+        _ => None,
+    });
+    let Some(source) = source else {
+        return Ok(lines);
+    };
+    let range = TimeRange {
+        start: time.saturating_sub(window),
+        end: time.saturating_add(window),
+    };
+    let alerts = logs.intrusion_alerts(source, range, MAX_IPS_LINES).await?;
+    lines.extend(alerts.iter().map(|message| one_line(message)));
+    lines.extend(blocked_lines(logs, source, range).await?);
+    lines.extend(allowed_lines(logs, source, range, time).await?);
+    if case.device.is_some() {
         let left = MAX_CASE_LINES.saturating_sub(case.lines.len() + lines.len());
-        lines.extend(ips_alert::dns_lines(client, device, case.last_seen, window, left).await?);
+        lines.extend(ips_alert::dns_lines(logs, source, time, window, left).await?);
     }
     Ok(lines)
 }
 
 async fn target_lines(
-    client: &OpenObserveClient,
-    target: &str,
+    logs: &dyn ReviewLogs,
+    target: &Target,
+    text: &str,
     time: i64,
-) -> Result<Vec<String>, SearchError> {
-    let sql = if let Ok(address) = target.parse() {
-        render(TARGET_FIREWALL_SQL, &[("address", Param::Address(address))])
-    } else if let Some(domain) = Domain::parse(target) {
-        render(TARGET_DNS_SQL, &[("domain", Param::Domain(&domain))])
-    } else {
-        return Ok(Vec::new());
-    };
+) -> Result<Vec<String>, ModuleError> {
     let range = TimeRange {
         start: time.saturating_sub(TARGET_HISTORY),
         end: time.saturating_add(NEAR),
     };
-    let rows = client.search(&sql, range, MAX_TARGET_LINES).await?;
+    let rows = logs.contacts(target, range, MAX_TARGET_LINES).await?;
     Ok(rows
-        .parse::<Seen>()?
         .into_iter()
         .map(|row| {
             one_line(&format!(
-                "last 7 days: device={} contacted {target} times={} first={}",
+                "last 7 days: device={} contacted {text} times={} first={}",
                 row.device.as_deref().unwrap_or("unknown"),
                 row.times,
                 ago(row.first_seen, time)
@@ -317,24 +252,18 @@ async fn target_lines(
         .collect())
 }
 
-async fn firewall_lines(
-    client: &OpenObserveClient,
-    device: IpAddr,
+async fn allowed_lines(
+    logs: &dyn ReviewLogs,
+    source: IpAddr,
+    range: TimeRange,
     time: i64,
-    window: i64,
-) -> Result<Vec<String>, SearchError> {
-    let range = TimeRange {
-        start: time.saturating_sub(window),
-        end: time.saturating_add(window),
-    };
-    let sql = render(DEVICE_FIREWALL_SQL, &[("device", Param::Address(device))]);
-    let rows = client.search(&sql, range, MAX_FIREWALL_LINES).await?;
+) -> Result<Vec<String>, ModuleError> {
+    let rows = logs.allowed(source, range, MAX_FIREWALL_LINES).await?;
     Ok(rows
-        .parse::<Seen>()?
         .into_iter()
         .map(|row| {
             one_line(&format!(
-                "firewall src={device} dst={} port={} times={} first={}",
+                "firewall src={source} dst={} port={} times={} first={}",
                 row.dst_ip.as_deref().unwrap_or("unknown"),
                 row.dst_port
                     .map_or_else(|| "none".to_owned(), |port| port.to_string()),
@@ -345,31 +274,19 @@ async fn firewall_lines(
         .collect())
 }
 
-/// What the firewall stopped the device from reaching, most often first.
+/// What the firewall stopped the source from reaching, most often first.
 async fn blocked_lines(
-    client: &OpenObserveClient,
-    device: IpAddr,
-    time: i64,
-    window: i64,
-) -> Result<Vec<String>, SearchError> {
-    let range = TimeRange {
-        start: time.saturating_sub(window),
-        end: time.saturating_add(window),
-    };
-    let sql = render(DEVICE_BLOCKED_SQL, &[("device", Param::Address(device))]);
-    let rows = client.search(&sql, range, MAX_BLOCKED_ROWS).await?;
+    logs: &dyn ReviewLogs,
+    source: IpAddr,
+    range: TimeRange,
+) -> Result<Vec<String>, ModuleError> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for row in rows.parse::<Blocked>()? {
-        let field = |key| cef::field(&row.message, key);
-        // A name that looks like a field makes the source unclear.
-        if field("UNIFIsrcClientIp").and_then(|text| text.parse().ok()) != Some(device) {
-            continue;
-        }
+    for row in logs.blocked(source, range, MAX_BLOCKED_ROWS).await? {
         let text = one_line(&format!(
             "dst={} port={} proto={}",
-            field("UNIFIdstDeviceIp").unwrap_or("unknown"),
-            field("dpt").unwrap_or("none"),
-            field("proto").unwrap_or("unknown"),
+            row.dst_ip.as_deref().unwrap_or("unknown"),
+            row.dst_port.as_deref().unwrap_or("none"),
+            row.protocol.as_deref().unwrap_or("unknown"),
         ));
         *counts.entry(text).or_default() += 1;
     }
@@ -379,11 +296,11 @@ async fn blocked_lines(
     let mut lines: Vec<String> = counts
         .into_iter()
         .take(MAX_BLOCKED_LINES)
-        .map(|(text, times)| format!("blocked src={device} {text} times={times}"))
+        .map(|(text, times)| format!("blocked src={source} {text} times={times}"))
         .collect();
     if kinds > lines.len() {
         let more = kinds - lines.len();
-        lines.push(format!("blocked src={device} and {more} other targets"));
+        lines.push(format!("blocked src={source} and {more} other targets"));
     }
     Ok(lines)
 }
@@ -445,7 +362,7 @@ mod tests {
             started_at: 10,
             ended_at: 20,
         };
-        let found = |rule: &str, device: &str, target: Option<&str>, last_seen| Match {
+        let found = |rule: &str, device: &str, target: Option<&str>, last_seen| RuleMatch {
             rule_id: rule.into(),
             device: Some(device.into()),
             target: target.map(Into::into),
@@ -459,7 +376,10 @@ mod tests {
             matches: 1,
             last_seen,
         };
-        assert!(test.caused(&found("r1", "192.168.1.9", Some("A.test"), 20)));
+        assert!(caused(
+            &test,
+            &found("r1", "192.168.1.9", Some("A.test"), 20)
+        ));
         for other in [
             found("r2", "192.168.1.9", Some("a.test"), 20),
             found("r1", "192.168.1.8", Some("a.test"), 20),
@@ -468,13 +388,18 @@ mod tests {
             found("r1", "192.168.1.9", Some("a.test"), 21),
             found("r1", "192.168.1.9", Some("a.test"), 9),
         ] {
-            assert!(!test.caused(&other), "{} {:?}", other.rule_id, other.target);
+            assert!(
+                !caused(&test, &other),
+                "{} {:?}",
+                other.rule_id,
+                other.target
+            );
         }
         let counts = RuleTest {
             target: String::new(),
             ..test
         };
-        assert!(counts.caused(&found("r1", "192.168.1.9", None, 15)));
+        assert!(caused(&counts, &found("r1", "192.168.1.9", None, 15)));
     }
 
     #[test]

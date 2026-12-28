@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, future::Future, path::Path, pin::Pin, time::Duration};
 
-use log_sentry_openobserve::{OpenObserveClient, SearchError};
+use log_sentry_detection::ModuleError;
+use log_sentry_openobserve::OpenObserveClient;
 use sentry_core::{Case, StateError, StateFile, TimeRange};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -8,10 +9,10 @@ use tracing::{debug, warn};
 const FILE_NAME: &str = "detection.json";
 
 pub type DetectorFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<Case>, SearchError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Vec<Case>, ModuleError>> + Send + 'a>>;
 
-pub type LinesFuture<'a> = Pin<Box<dyn Future<Output = Result<(), SearchError>> + Send + 'a>>;
-pub type WidenFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, SearchError>> + Send + 'a>>;
+pub type LinesFuture<'a> = Pin<Box<dyn Future<Output = Result<(), ModuleError>> + Send + 'a>>;
+pub type WidenFuture<'a> = Pin<Box<dyn Future<Output = Result<bool, ModuleError>> + Send + 'a>>;
 
 /// One check that looks for suspicious activity.
 pub trait Detector: Send + Sync {
@@ -86,7 +87,7 @@ type State = BTreeMap<String, Progress>;
 #[derive(Debug)]
 pub struct Failure {
     pub detector: &'static str,
-    pub error: SearchError,
+    pub error: ModuleError,
 }
 
 /// The result of one scan. Pass it to [`Scanner::commit`] once its cases are
@@ -180,7 +181,7 @@ impl Scanner {
         detector: &dyn Detector,
         range: TimeRange,
         progress: &mut Progress,
-    ) -> Result<Vec<Case>, SearchError> {
+    ) -> Result<Vec<Case>, ModuleError> {
         let name = detector.name();
         let quiet = micros(self.options.repeat_after);
         let mut cases = Vec::new();
@@ -218,7 +219,7 @@ impl Scanner {
     }
 
     /// Looks for more log lines about a case. Returns whether there were any.
-    pub async fn widen(&self, case: &mut Case) -> Result<bool, SearchError> {
+    pub async fn widen(&self, case: &mut Case) -> Result<bool, ModuleError> {
         match self
             .detectors
             .iter()

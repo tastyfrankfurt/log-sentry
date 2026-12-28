@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use log_sentry_detection::ModuleError;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
 use sentry_core::{
@@ -46,6 +47,13 @@ impl SearchError {
             Self::Partial => true,
             Self::WriteRejected | Self::UnexpectedRow(_) => false,
         }
+    }
+}
+
+/// A search in the module that is not for a rule cannot be a problem with one.
+impl From<SearchError> for ModuleError {
+    fn from(error: SearchError) -> Self {
+        Self::other(error)
     }
 }
 
