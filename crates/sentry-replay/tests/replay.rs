@@ -66,7 +66,18 @@ impl World {
                 .set_body_json(json!({ "status": [{ "failed": 0 }] }));
         }
         let sql = body["query"]["sql"].as_str().unwrap();
-        let hits = if sql.contains("FROM \"sigma_alerts\"") {
+        let hits = if sql.contains("GROUP BY rule_id, device") && sql.contains("stored_at") {
+            json!([
+                { "rule_id": id(0), "device": "192.168.0.9", "matches": 2, "stored_at": 5 },
+                { "rule_id": id(0), "device": "192.168.0.250", "matches": 1, "stored_at": 9 },
+                { "rule_id": "hagezi_threats", "rule_title": "A list", "device": null,
+                    "matches": 4, "stored_at": 7 },
+            ])
+        } else if sql.contains("FROM \"log_sentry_replay\"") {
+            json!([{ "device": "192.168.0.250" }])
+        } else if sql.contains("\"NetworkDirection\" AS direction") {
+            json!([{ "direction": "Inbound", "result": "Failure", "times": 30 }])
+        } else if sql.contains("FROM \"sigma_alerts\"") {
             json!(self.alerts)
         } else if sql.starts_with("SELECT client") {
             assert!(sql.contains(&self.lookups[0]), "{sql}");
@@ -270,4 +281,52 @@ async fn a_pipeline_that_is_gone_or_changed_fails_without_traffic() {
     assert!(matches!(outcomes[0], Outcome::Failed(reason) if reason.contains("is not in")));
     assert!(matches!(outcomes[1], Outcome::Failed(reason) if reason.contains("is not the one")));
     assert!(matches!(outcomes[2], Outcome::NotTested(reason) if reason.contains("turned off")));
+}
+
+#[tokio::test]
+async fn shows_what_was_stored_without_sending_anything() {
+    let rules = rules(&NAMES);
+    let mut off = pipeline(&rules[1]);
+    off["enabled"] = false.into();
+    let world = Arc::new(Mutex::new(World {
+        pipelines: vec![pipeline(&rules[0]), off, pipeline(&rules[2])],
+        ..World::default()
+    }));
+    let server = MockServer::start().await;
+    let state = Arc::clone(&world);
+    Mock::given(any())
+        .respond_with(move |request: &Request| state.lock().unwrap().answer(request))
+        .mount(&server)
+        .await;
+    let folder = tempfile::tempdir().unwrap();
+    save(folder.path(), rules);
+    let resolver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    let replay = replay(&server.uri(), resolver.local_addr().unwrap());
+    let past = replay.past(folder.path()).await.unwrap();
+    assert_eq!(
+        resolver.try_recv(&mut [0; 512]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(world.lock().unwrap().stored, Vec::<Value>::new());
+
+    let found: Vec<_> = past
+        .rules
+        .iter()
+        .map(|rule| (rule.matches, rule.from_tests, rule.last))
+        .collect();
+    assert_eq!(
+        found,
+        [(3, 1, Some(9)), (0, 0, None), (0, 0, None), (4, 0, Some(7))]
+    );
+    assert_eq!(past.rules[3].title, "A list");
+    let text = past.to_string();
+    assert!(
+        text.contains("30  blocked, from the internet to a home device"),
+        "{text}"
+    );
+    assert!(
+        text.contains("PROBLEM: its pipeline is turned off"),
+        "{text}"
+    );
 }

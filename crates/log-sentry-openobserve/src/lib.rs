@@ -16,5 +16,6 @@ pub use client::{
 };
 pub use module::{ALERT_STREAM, OpenObserve, OpenObserveError, schedules};
 pub use pipelines::{PipelineStatus, pipeline_status};
+pub use sentinel::firewall_summary;
 pub use sigma::{ConvertError, SqlConverter};
 pub use trigger::{Activity, Count, Counted, Trigger, trigger};

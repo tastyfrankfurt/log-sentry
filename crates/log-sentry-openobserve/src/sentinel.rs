@@ -11,6 +11,7 @@ use crate::sigma::{constants, firewall_events, one_line};
 /// Microsoft's name for all network connections in one form.
 const TABLE: &str = "_Im_NetworkSession";
 const SESSIONS: &str = include_str!("../sql/network_sessions.sql");
+const SUMMARY: &str = include_str!("../sql/firewall_summary.sql");
 /// The columns of `network_sessions.sql`, and whether UniFi has the value.
 ///
 /// A rule can show a value that is missing, but not search for it, because it
@@ -159,16 +160,25 @@ impl Sql {
     }
 }
 
+fn sessions() -> String {
+    one_line(SESSIONS)
+        .replace("{{private}}", &string_literal(PRIVATE))
+        .replace("{{events}}", &firewall_events())
+}
+
+/// A search that counts the connections in the firewall log, by `direction` and
+/// `result`. It shows whether Microsoft's rules have anything to look at.
+pub fn firewall_summary() -> String {
+    one_line(SUMMARY).replace("{{sessions}}", &sessions())
+}
+
 fn translate(program: &Program, counting: Counting) -> Result<Query, String> {
     let program = program.clone();
     if program.table != TABLE {
         return Err(format!("reads {}", program.table));
     }
-    let sessions = one_line(SESSIONS)
-        .replace("{{private}}", &string_literal(PRIVATE))
-        .replace("{{events}}", &firewall_events());
     let mut state = Translator {
-        sql: sessions,
+        sql: sessions(),
         columns: COLUMNS
             .iter()
             .map(|(name, known)| Column {

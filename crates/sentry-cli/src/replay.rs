@@ -48,6 +48,10 @@ pub struct ReplayArgs {
     /// Show what would be sent without sending anything
     #[arg(long)]
     dry_run: bool,
+    /// Show what the rules and lists stored in the last 7 days, without sending
+    /// anything. This covers the rules that need traffic from the internet
+    #[arg(long, conflicts_with_all = ["dry_run", "rule"])]
+    past: bool,
 }
 
 pub async fn run(args: ReplayArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
@@ -68,6 +72,10 @@ pub async fn run(args: ReplayArgs, state_dir: &Path) -> anyhow::Result<ExitCode>
     };
     let server = SocketAddr::new(args.dns, args.dns_port);
     let replay = Replay::new(&config, server, Timing::default())?;
+    if args.past {
+        print(&replay.past(state_dir).await?.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let plan = replay.plan(state_dir, &options).await?;
     if args.dry_run {
         print(&describe(&plan))?;

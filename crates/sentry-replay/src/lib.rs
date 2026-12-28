@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod dns;
+mod past;
 mod plan;
 mod replay;
 mod report;
 
+pub use past::{Past, PastRule, Traffic};
 pub use plan::{Options, Plan, Step, Test};
 pub use replay::{Replay, ReplayError, Timing};
 pub use report::{Outcome, Report, Tested};

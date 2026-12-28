@@ -162,14 +162,20 @@ docker compose --profile replay run --rm --build replay replay --dry-run
 docker compose --profile replay run --rm replay
 ```
 
-It exits with 0 only if every rule that it tested reacted. For a rule that failed, the report says whether the logs were missing or its pipeline stored nothing. The results are also in the `log_sentry_replay` stream.
+To see what each rule and list stored in the last 7 days, without sending anything:
+
+```sh
+docker compose --profile replay run --rm replay replay --past
+```
+
+The test exits with 0 only if every rule that it tested reacted. For a rule that failed, the report says whether the logs were missing or its pipeline stored nothing. The results are also in the `log_sentry_replay` stream.
 
 - **Little to store:** in December 2026 it made about 1,200 lookups. About 1,050 of them are for the rule about too many DNS requests. To test a single rule, add `--rule <id>`.
 - **No contact with criminals:** it only looks names up, and never connects to them. Where a rule allows it, the name ends in `.test`, which never leaves your network. The dry run shows which names go to the internet. Your intrusion detection system may report those, or block your resolver if it is set to block.
 - **Matches stay in `sigma_alerts`**, because OpenObserve can only delete whole periods. The hourly review leaves out matches that have the rule, device, target and time of a test. No rule ignores the container, so it is not a blind spot. Alerts from other checks, such as `ips_alert`, are still triaged.
 - **Scan rules** need connections that your firewall blocks and logs. Add `--blocked-address` with a private address that the container is not allowed to reach. It then tries 13 ports there and 13 addresses that start the same.
 - **The rule about DNS in the firewall log** needs `--outside-dns`, which sends about 1,050 packets to an address that is reserved for documentation. The `pihole_bypass` check will report that.
-- **Not tested:** rules that would need contact with a criminal's server, Microsoft's rules, which run once an hour or a day, and the lists of known bad addresses and domains. Some names that it looks up are on HaGeZi's list, so they can be reported as `hagezi_threats`.
+- **Not tested:** rules that would need contact with a criminal's server, Microsoft's rules, which run once an hour or a day, and the lists of known bad addresses and domains. For those, `replay --past` shows what each stored in the last 7 days, and how many connections of each kind your firewall logged. It sends nothing. Some names that it looks up are on HaGeZi's list, so they can be reported as `hagezi_threats`.
 
 ### Review of the matches
 

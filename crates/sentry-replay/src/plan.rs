@@ -107,7 +107,8 @@ fn step(rule: &Rule, status: PipelineStatus, options: &Options) -> Step {
     }
     if rule.origin != Origin::Sigma {
         return Step::Skip(
-            "Microsoft's rules run once an hour or a day, and most need traffic from the internet"
+            "Microsoft's rules run once an hour or a day, and most need traffic from the \
+             internet. See what they stored with --past"
                 .into(),
         );
     }
