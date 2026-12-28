@@ -18,9 +18,10 @@ unsafe_code = "forbid"
 [dependencies]
 arbitrary = { version = "1.5.0", features = ["derive"] }
 libfuzzer-sys = "0.4.13"
+log-sentry-detection.workspace = true
+log-sentry-openobserve.workspace = true
 sentry-core.workspace = true
 sentry-detect.workspace = true
-sentry-rules.workspace = true
 sentry-triage.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

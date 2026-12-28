@@ -8,9 +8,10 @@ use std::{
     time::Duration,
 };
 
+use log_sentry_detection::{Archive, Rule, RuleFile, RuleSet, State, convert};
+use log_sentry_openobserve::SqlConverter;
 use sentry_detect::{Credentials, OpenObserveConfig};
 use sentry_replay::{Options, Outcome, Replay, ReplayError, Timing};
-use sentry_rules::{Archive, Rule, RuleFile, RuleSet, State, convert};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
@@ -36,7 +37,7 @@ fn rules(detections: &[&str]) -> Vec<Rule> {
         commit: String::new(),
         files: files.collect(),
     };
-    convert(&archive).unwrap().rules
+    convert(&archive, &SqlConverter::new().unwrap()).rules
 }
 
 /// What the resolver and OpenObserve have seen.
@@ -146,7 +147,7 @@ fn pipeline(rule: &Rule) -> Value {
         "pipeline_id": rule.id, "name": format!("log_sentry_sigma_{}", rule.id),
         "version": 1, "enabled": true,
         "source": {
-            "query_condition": { "sql": format!("{} ORDER BY matches DESC LIMIT 100", rule.sql) },
+            "query_condition": { "sql": format!("{} ORDER BY matches DESC LIMIT 100", rule.search) },
             "trigger_condition": { "period": rule.period_minutes },
         },
     })

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,15 +10,14 @@ use sentry_core::{
     StateError, StateFile, TimeRange,
     http::{HttpError, RetryPolicy},
 };
-use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{error, info};
 
 use crate::{
-    Archive, ArchiveError, ConvertError, DownloadError, INTERVAL_MINUTES, Level, MINUTE, Origin,
-    Rule, Sentinel, Skipped, convert, convert_sentinel, counter::Counter, download::download,
-    pipelines::Pipelines,
+    Archive, ArchiveError, DetectionModule, DownloadError, INTERVAL_MINUTES, Level, MINUTE,
+    ModuleError, Origin, Rule, Sentinel, Skipped, convert, convert_sentinel, counter::Counter,
+    download::download,
 };
 
 const FILE_NAME: &str = "rules.json";
@@ -34,12 +34,10 @@ pub enum UpdateError {
     Download(#[from] DownloadError),
     #[error(transparent)]
     Archive(#[from] ArchiveError),
-    #[error(transparent)]
-    Convert(#[from] ConvertError),
     #[error("cannot try the rules on past logs")]
-    Search(#[from] SearchError),
-    #[error("cannot change the rules in OpenObserve")]
-    Pipelines(#[from] HttpError),
+    Search(#[from] ModuleError),
+    #[error("cannot change the installed rules")]
+    Install(#[source] ModuleError),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("updates are paused after a rollback")]
@@ -127,12 +125,12 @@ pub struct Sources {
     pub sentinel: Option<Sentinel>,
 }
 
-/// Keeps the detection rules up to date and running.
+/// Keeps the detection rules up to date and running in the log store of a
+/// detection module.
 #[derive(Debug, Clone)]
 pub struct Updater {
     sources: Sources,
-    logs: OpenObserveClient,
-    pipelines: Pipelines,
+    module: Arc<dyn DetectionModule>,
     options: UpdaterOptions,
     file: StateFile<State>,
     counter: Counter,
@@ -141,35 +139,29 @@ pub struct Updater {
 impl Updater {
     pub fn new(
         sources: Sources,
-        config: &OpenObserveConfig,
+        module: Arc<dyn DetectionModule>,
         options: UpdaterOptions,
         state_dir: &Path,
-    ) -> Result<Self, HttpError> {
-        let search = OpenObserveOptions {
-            retry: options.retry.clone(),
-            ..OpenObserveOptions::default()
-        };
-        Ok(Self {
+    ) -> Self {
+        Self {
             sources,
-            logs: OpenObserveClient::new(config, search)?,
-            pipelines: Pipelines::new(config, options.retry.clone())?,
+            module,
             options,
             file: StateFile::new(state_dir, FILE_NAME),
             counter: Counter::new(state_dir),
-        })
+        }
     }
 
     pub fn state(&self) -> Result<State, StateError> {
         self.file.read()
     }
 
-    /// Runs the installed rules that OpenObserve cannot run, and stores what
+    /// Runs the installed rules that the log store cannot run, and stores what
     /// they match. This has to be called every [`crate::INTERVAL_MINUTES`].
     pub async fn count(&self, now: i64) -> Result<usize, StateError> {
         let state = self.file.read()?;
-        let rules = state.installed.rules.iter();
         self.counter
-            .run(&self.logs, rules.filter(|rule| rule.runs_here()), now)
+            .run(self.module.as_ref(), &state.installed.rules, now)
             .await
     }
 
@@ -190,12 +182,13 @@ impl Updater {
         let url = Url::parse(&self.sources.sigma)
             .map_err(|error| DownloadError::from(HttpError::InvalidUrl(error.to_string())))?;
         let archive = Archive::read(&download(url, MAX_ARCHIVE, &self.options.retry).await?)?;
-        let mut conversion = convert(&archive)?;
+        let mut conversion = convert(&archive, self.module.converter());
         let sentinel_commit = match &self.sources.sentinel {
             None => None,
             Some(sentinel) => match sentinel.download(&self.options.retry).await {
                 Ok((commit, files)) => {
-                    let (rules, skipped) = convert_sentinel(&commit, &files);
+                    let (rules, skipped) =
+                        convert_sentinel(&commit, &files, self.module.converter());
                     conversion.rules.extend(rules);
                     conversion.skipped.extend(skipped);
                     state.sentinel_checked_at = Some(now);
@@ -246,7 +239,7 @@ impl Updater {
             return Ok(None);
         }
         let files = sentinel.files_of(&commit, &self.options.retry).await?;
-        let (rules, skipped) = convert_sentinel(&commit, &files);
+        let (rules, skipped) = convert_sentinel(&commit, &files, self.module.converter());
         let (new, held_back) = self.choose(&state, rules, now).await?;
         let mut next = state.installed.clone();
         next.sentinel_commit = Some(commit);
@@ -328,24 +321,22 @@ impl Updater {
 
     /// Tries a rule on past logs. Returns why it cannot be used, if so.
     async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<String>, UpdateError> {
-        #[derive(Deserialize)]
-        struct Match {
-            device: Option<String>,
-        }
         let mut devices = BTreeSet::new();
         for range in self.test_ranges(rule, now) {
-            let found = match self.logs.search(&rule.sql, range, MAX_TEST_ROWS).await {
+            let found = match self.module.search(rule, range, MAX_TEST_ROWS).await {
                 Ok(found) => found,
-                // OpenObserve does not accept the search. Any other error is
-                // not about the rule, and must not remove it.
-                Err(SearchError::Http(HttpError::Status { status, message }))
-                    if status == reqwest::StatusCode::BAD_REQUEST =>
-                {
-                    return Ok(Some(format!("OpenObserve rejects it: {message}")));
+                Err(ModuleError::Rejected(message)) => {
+                    return Ok(Some(format!(
+                        "{} rejects it: {message}",
+                        self.module.name()
+                    )));
                 }
                 Err(error) => return Err(error.into()),
             };
-            devices.extend(found.parse::<Match>()?.into_iter().map(|row| row.device));
+            devices.extend(found.iter().map(|row| {
+                let device = row.get("device").filter(|device| !device.is_null());
+                device.map(ToString::to_string)
+            }));
         }
         // A serious rule is never held back for this. If it matches many
         // devices, that may be the attack.
@@ -377,36 +368,20 @@ impl Updater {
         ranges
     }
 
-    /// Changes OpenObserve from one set to the other. If that fails halfway,
+    /// Changes the log store from one set to the other. If that fails halfway,
     /// it tries to go back.
-    async fn replace(&self, old: &RuleSet, new: &RuleSet) -> Result<(), HttpError> {
-        let Err(cause) = self.install(new).await else {
+    async fn replace(&self, old: &RuleSet, new: &RuleSet) -> Result<(), UpdateError> {
+        let Err(cause) = self.module.install(&new.rules).await else {
             return Ok(());
         };
         info!("could not install every rule, restoring the earlier ones");
-        if let Err(error) = self.install(old).await {
+        if let Err(error) = self.module.install(&old.rules).await {
             error!(
                 error = &error as &dyn std::error::Error,
                 "could not restore the earlier rules, the next update will try again"
             );
         }
-        Err(cause)
-    }
-
-    /// Makes the pipelines in OpenObserve match `set`.
-    async fn install(&self, set: &RuleSet) -> Result<(), HttpError> {
-        let mut existing = self.pipelines.list().await?;
-        for rule in set.rules.iter().filter(|rule| !rule.runs_here()) {
-            match existing.remove(&rule.id) {
-                Some(old) if old.runs(rule) => {}
-                Some(old) => self.pipelines.update(&old, rule).await?,
-                None => self.pipelines.create(rule).await?,
-            }
-        }
-        for old in existing.values() {
-            self.pipelines.delete(old).await?;
-        }
-        Ok(())
+        Err(UpdateError::Install(cause))
     }
 }
 

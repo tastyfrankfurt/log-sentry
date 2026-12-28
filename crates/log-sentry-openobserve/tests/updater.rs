@@ -8,9 +8,12 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
+use log_sentry_detection::{
+    Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert,
+};
+use log_sentry_openobserve::{OpenObserve, SqlConverter};
 use sentry_core::http::RetryPolicy;
 use sentry_detect::{Credentials, OpenObserveConfig};
-use sentry_rules::{Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
@@ -212,7 +215,8 @@ fn updater(uri: &str, state: &Path, sentinel: bool) -> Updater {
         },
         ..UpdaterOptions::default()
     };
-    Updater::new(sources, &config, options, state).unwrap()
+    let module = OpenObserve::new(&config, options.retry.clone()).unwrap();
+    Updater::new(sources, Arc::new(module), options, state)
 }
 
 fn name(number: u8) -> String {
@@ -354,7 +358,7 @@ async fn a_failed_install_restores_the_earlier_rules() {
 
     let error = setup.updater.update(NOW, false).await.unwrap_err();
 
-    assert!(matches!(error, UpdateError::Pipelines(_)), "{error}");
+    assert!(matches!(error, UpdateError::Install(_)), "{error}");
     let world = setup.world.lock().unwrap();
     assert_eq!(world.installed(), [&name(1), &name(2)]);
     let sql = world.pipelines[0]["nodes"][0]["data"]["query_condition"]["sql"].to_string();
@@ -432,7 +436,10 @@ fn says_why_a_rule_cannot_be_used() {
         ),
     ];
 
-    let conversion = convert(&Archive::read(&archive(&files)).unwrap()).unwrap();
+    let conversion = convert(
+        &Archive::read(&archive(&files)).unwrap(),
+        &SqlConverter::new().unwrap(),
+    );
 
     let ids: Vec<&str> = conversion
         .rules
@@ -468,8 +475,11 @@ fn text_in_a_rule_cannot_leave_its_quotes() {
             "\"status\"",
             r#""description": "It's bad.", "falsepositives": ["Unknown", "Miners"], "status""#,
         );
-    let conversion = convert(&Archive::read(&archive(&[(path, text)])).unwrap()).unwrap();
-    let sql = &conversion.rules[0].sql;
+    let conversion = convert(
+        &Archive::read(&archive(&[(path, text)])).unwrap(),
+        &SqlConverter::new().unwrap(),
+    );
+    let sql = &conversion.rules[0].search;
     for expected in [
         r"E'T'' AS x, ''\\' AS rule_title",
         "'A''; DELETE FROM b' AS rule_author",

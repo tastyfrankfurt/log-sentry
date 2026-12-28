@@ -11,11 +11,12 @@ repository = "https://github.com/tastyfrankfurt/log-sentry"
 publish = false
 
 [workspace.dependencies]
+log-sentry-detection = { path = "crates/log-sentry-detection", version = "0.2.0" }
+log-sentry-openobserve = { path = "crates/log-sentry-openobserve", version = "0.2.0" }
 sentry-alert = { path = "crates/sentry-alert", version = "0.2.0" }
 sentry-core = { path = "crates/sentry-core", version = "0.2.0" }
 sentry-detect = { path = "crates/sentry-detect", version = "0.2.0" }
 sentry-replay = { path = "crates/sentry-replay", version = "0.2.0" }
-sentry-rules = { path = "crates/sentry-rules", version = "0.2.0" }
 sentry-triage = { path = "crates/sentry-triage", version = "0.2.0" }
 
 anyhow = "1.0.105"

@@ -7,8 +7,9 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use log_sentry_detection::{Archive, RuleFile, convert};
+use log_sentry_openobserve::SqlConverter;
 use sentry_fuzz::without_literals;
-use sentry_rules::{Archive, RuleFile, convert};
 use serde_json::{Map, Value, json};
 
 const WORDS: &str = "select max min _timestamp as first_seen client device domain target qtype \
@@ -143,9 +144,10 @@ fuzz_target!(|input: Input| {
             text: input.file(),
         }],
     };
-    let conversion = convert(&archive).expect("the field names are valid");
+    let converter = SqlConverter::new().expect("the field names are valid");
+    let conversion = convert(&archive, &converter);
     for rule in conversion.rules {
-        let rest = without_literals(&rule.sql).expect("every literal ends");
+        let rest = without_literals(&rule.search).expect("every literal ends");
         assert!(
             !rest.contains("--") && !rest.contains("/*"),
             "a comment in {rest}"

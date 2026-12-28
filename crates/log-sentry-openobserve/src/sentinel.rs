@@ -1,13 +1,16 @@
 use std::cell::Cell;
 
+use log_sentry_detection::{
+    Details, SentinelSearch,
+    kql::{Counting, Expr, Item, Program, Stage},
+};
 use rsigma_convert::backends::postgres::string_literal;
 
-use super::parser::{Expr, Item, Stage, parse};
-use crate::convert::{firewall_events, one_line};
+use crate::sigma::{constants, firewall_events, one_line};
 
 /// Microsoft's name for all network connections in one form.
 const TABLE: &str = "_Im_NetworkSession";
-const SESSIONS: &str = include_str!("../../sql/network_sessions.sql");
+const SESSIONS: &str = include_str!("../sql/network_sessions.sql");
 /// The columns of `network_sessions.sql`, and whether UniFi has the value.
 ///
 /// A rule can show a value that is missing, but not search for it, because it
@@ -43,38 +46,73 @@ const MAX_STAGES: usize = 50;
 const MAX_SQL: usize = 50_000;
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = 24 * 60 * 60 * SECOND;
+/// The time of the run. Matches get it because the review reads the newest ones.
+const NOW: &str = "CAST(to_unixtime(now()) * 1000000 AS BIGINT)";
 const CONNECTION: [&str; 3] = ["SrcIpAddr", "DstIpAddr", "DstPortNumber"];
 
-/// How a rule counts connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Counting {
-    AsWritten,
-    /// Counts over a whole day, and looks at the time between connections with
-    /// the same destination. This finds what happens only a few times an hour,
-    /// also on a device that does much else.
-    PerDay,
+/// Turns one of Microsoft's rules into SQL.
+pub(crate) fn convert(
+    program: &Program,
+    counting: Counting,
+    details: &Details,
+) -> Result<SentinelSearch, String> {
+    let query = translate(program, counting)?;
+    Ok(SentinelSearch {
+        search: matches_sql(&query, &constants(details, "unifi"))?,
+        span: query.span,
+        regular: query.regular,
+    })
+}
+
+/// Gives the results of a rule the same columns as the matches of Sigma rules.
+/// The device is the side that is on the home network.
+fn matches_sql(query: &Query, constants: &str) -> Result<String, String> {
+    if !query.has("SrcIpAddr") {
+        return Err("does not say which device it is about".into());
+    }
+    let other = if query.has("DstIpAddr") {
+        "\"DstIpAddr\""
+    } else {
+        "CAST(NULL AS VARCHAR)"
+    };
+    let seen = if query.has("TimeGenerated") {
+        "\"TimeGenerated\""
+    } else {
+        NOW
+    };
+    let detail = query.detail();
+    let home = is_private("\"SrcIpAddr\"");
+    Ok(format!(
+        "SELECT {NOW} AS _timestamp, max(seen) AS last_seen, min(seen) AS first_seen, \
+         device, target, max(detail) AS detail, count(*) AS matches, {constants} \
+         FROM (SELECT CASE WHEN {home} THEN \"SrcIpAddr\" ELSE {other} END AS device, \
+         CASE WHEN {home} THEN {other} ELSE \"SrcIpAddr\" END AS target, \
+         {seen} AS seen, {detail} AS detail FROM ({})) \
+         GROUP BY device, target",
+        query.sql
+    ))
 }
 
 /// A search, and the names of the columns that it returns.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Query {
-    pub(crate) sql: String,
+struct Query {
+    sql: String,
     columns: Vec<Column>,
     /// The longest time over which it counts, in microseconds. `None` if it
     /// counts over all the logs that it gets.
-    pub(crate) span: Option<i64>,
+    span: Option<i64>,
     /// Whether it looks at the time between connections.
-    pub(crate) regular: bool,
+    regular: bool,
 }
 
 impl Query {
-    pub(crate) fn has(&self, name: &str) -> bool {
+    fn has(&self, name: &str) -> bool {
         self.columns.iter().any(|column| column.name == name)
     }
 
     /// What the rule found, apart from the addresses and times, as text such as
     /// `DstPortNumber=443`.
-    pub(crate) fn detail(&self) -> String {
+    fn detail(&self) -> String {
         let parts: Vec<String> = self
             .columns
             .iter()
@@ -95,7 +133,7 @@ impl Query {
 }
 
 /// Whether the address in a column belongs to a home network.
-pub(crate) fn is_private(column: &str) -> String {
+fn is_private(column: &str) -> String {
     format!("re_match({column}, {})", string_literal(PRIVATE))
 }
 
@@ -121,8 +159,8 @@ impl Sql {
     }
 }
 
-pub(crate) fn translate(text: &str, counting: Counting) -> Result<Query, String> {
-    let program = parse(text)?;
+fn translate(program: &Program, counting: Counting) -> Result<Query, String> {
+    let program = program.clone();
     if program.table != TABLE {
         return Err(format!("reads {}", program.table));
     }

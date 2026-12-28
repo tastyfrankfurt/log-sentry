@@ -3,8 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use log_sentry_detection::DropCheck;
+use log_sentry_openobserve::OpenObserve;
+use sentry_core::http::RetryPolicy;
 use sentry_detect::{Credentials, OpenObserveConfig};
-use sentry_rules::DropCheck;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
 
@@ -79,7 +81,8 @@ async fn compares_connections_with_the_last_good_list() {
             password: uri.as_str().into(),
         },
     };
-    let check = DropCheck::new(format!("{uri}/drop/"), &config, state.path()).unwrap();
+    let module = OpenObserve::new(&config, RetryPolicy::default()).unwrap();
+    let check = DropCheck::new(format!("{uri}/drop/"), Arc::new(module), state.path());
 
     assert_eq!(check.run(NOW).await.unwrap(), 4);
     let found: Vec<_> = world

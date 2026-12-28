@@ -1169,6 +1169,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "log-sentry-detection"
+version = "0.2.0"
+dependencies = [
+ "flate2",
+ "reqwest",
+ "rsigma-parser",
+ "sentry-core",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "yaml_serde",
+]
+
+[[package]]
+name = "log-sentry-openobserve"
+version = "0.2.0"
+dependencies = [
+ "flate2",
+ "log-sentry-detection",
+ "reqwest",
+ "rsigma-convert",
+ "rsigma-eval",
+ "rsigma-parser",
+ "secrecy",
+ "sentry-core",
+ "sentry-detect",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1843,12 +1883,13 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
+ "log-sentry-detection",
+ "log-sentry-openobserve",
  "secrecy",
  "sentry-alert",
  "sentry-core",
  "sentry-detect",
  "sentry-replay",
- "sentry-rules",
  "sentry-triage",
  "serde",
  "serde_json",
@@ -1893,9 +1934,10 @@ version = "0.2.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
+ "log-sentry-detection",
+ "log-sentry-openobserve",
  "sentry-core",
  "sentry-detect",
- "sentry-rules",
  "sentry-triage",
  "serde_json",
  "tempfile",
@@ -1907,10 +1949,11 @@ dependencies = [
 name = "sentry-replay"
 version = "0.2.0"
 dependencies = [
+ "log-sentry-detection",
+ "log-sentry-openobserve",
  "secrecy",
  "sentry-core",
  "sentry-detect",
- "sentry-rules",
  "serde",
  "serde_json",
  "tempfile",
@@ -1918,29 +1961,6 @@ dependencies = [
  "tokio",
  "tracing",
  "wiremock",
-]
-
-[[package]]
-name = "sentry-rules"
-version = "0.2.0"
-dependencies = [
- "flate2",
- "reqwest",
- "rsigma-convert",
- "rsigma-eval",
- "rsigma-parser",
- "secrecy",
- "sentry-core",
- "sentry-detect",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "wiremock",
- "yaml_serde",
 ]
 
 [[package]]

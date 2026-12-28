@@ -5,9 +5,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use log_sentry_detection::{DELAY_MINUTES, INTERVAL_MINUTES, State};
+use log_sentry_openobserve::{ALERT_STREAM, pipeline_status, schedules};
 use sentry_core::{REPLAY_STREAM, StateError, TimeRange, http::HttpError};
 use sentry_detect::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
-use sentry_rules::{ALERT_STREAM, DELAY_MINUTES, INTERVAL_MINUTES, State, pipeline_status};
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{
@@ -266,7 +267,7 @@ impl Replay {
     /// Looks for matches until all are there or every rule had time to run.
     async fn wait(&self, report: &mut Report, marker: &str) -> Result<(), ReplayError> {
         let sent_at = now()?;
-        let local = |test: &Tested| test.outcome == waiting() && test.rule.runs_here();
+        let local = |test: &Tested| test.outcome == waiting() && !schedules(&test.rule);
         let until = match self.timing.match_wait {
             Some(wait) => sent_at + i64::try_from(wait.as_micros()).unwrap_or(i64::MAX / 2),
             None => deadline(sent_at, report.tests.iter().any(local)),
@@ -312,7 +313,7 @@ impl Replay {
         device: IpAddr,
         started_at: i64,
     ) -> Result<Outcome, ReplayError> {
-        let found: Vec<Match> = self.search(&test.rule.sql, started_at).await?;
+        let found: Vec<Match> = self.search(&test.rule.search, started_at).await?;
         let device = device.to_string();
         // The search starts a little early, so it can find older logs too.
         let matches = found.iter().any(|row| {
@@ -320,7 +321,7 @@ impl Replay {
                 && row.device.as_ref() == Some(&device)
                 && is_ours(row, test)
         });
-        let runner = if test.rule.runs_here() {
+        let runner = if !schedules(&test.rule) {
             "the \"rules update --watch\" service"
         } else {
             "its pipeline"

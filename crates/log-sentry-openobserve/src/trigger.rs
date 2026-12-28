@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Origin, Rule, convert::Stream};
+use log_sentry_detection::{Origin, Rule};
+
+use crate::sigma::Stream;
 
 /// Names under `.test` are never on the internet.
 const TEST_NAME: &str = "log-sentry-replay.test";
@@ -75,7 +77,7 @@ pub fn trigger(rule: &Rule) -> Result<Trigger, String> {
         .into_iter()
         .find_map(|stream| {
             let start = format!("FROM {} AND ", stream.source());
-            let (_, rest) = rule.sql.split_once(&start)?;
+            let (_, rest) = rule.search.split_once(&start)?;
             Some((stream, rest))
         })
         .ok_or("its search has an unknown form")?;
@@ -294,7 +296,7 @@ impl Parser {
             }
             _ => None,
         });
-        let counts = |what: &str| rule.sql.contains(&format!("{what} AS counted"));
+        let counts = |what: &str| rule.search.contains(&format!("{what} AS counted"));
         let what = if counts("count(*)") {
             Counted::Times
         } else if counts("count(DISTINCT dst_ip)") {
@@ -514,8 +516,10 @@ fn like(pattern: &[Piece], text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use log_sentry_detection::{Archive, Level, RuleFile, convert};
+
     use super::*;
-    use crate::{Archive, RuleFile, convert};
+    use crate::SqlConverter;
 
     /// Converts a made-up rule and works out what triggers it.
     fn of(category: &str, detection: &str) -> Result<Trigger, String> {
@@ -527,11 +531,11 @@ mod tests {
             path: "rules/a.yml".into(),
             text,
         }];
-        let conversion = convert(&Archive {
+        let archive = Archive {
             commit: String::new(),
             files,
-        })
-        .unwrap();
+        };
+        let conversion = convert(&archive, &SqlConverter::new().unwrap());
         let rule = conversion.rules.first();
         trigger(rule.unwrap_or_else(|| panic!("{:?}", conversion.skipped)))
     }
@@ -652,8 +656,8 @@ mod tests {
         let mut rule = Rule {
             id: String::new(),
             title: String::new(),
-            level: crate::Level::High,
-            sql: String::new(),
+            level: Level::High,
+            search: String::new(),
             period_minutes: 15,
             origin: Origin::Sigma,
         };
@@ -665,7 +669,7 @@ mod tests {
             "(domain ILIKE E'\\n')",
             &"(".repeat(10_000),
         ] {
-            rule.sql = format!("SELECT 1 FROM {} AND {condition}", Stream::Pihole.source());
+            rule.search = format!("SELECT 1 FROM {} AND {condition}", Stream::Pihole.source());
             assert!(trigger(&rule).is_err(), "{condition}");
         }
     }

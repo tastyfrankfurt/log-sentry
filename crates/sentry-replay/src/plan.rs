@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 
-use sentry_rules::{Activity, Counted, Origin, PipelineStatus, Rule, Trigger, trigger};
+use log_sentry_detection::{Origin, Rule};
+use log_sentry_openobserve::{Activity, Counted, PipelineStatus, Trigger, schedules, trigger};
 
 use crate::dns::record_type;
 
@@ -87,7 +88,7 @@ impl Plan {
 }
 
 fn step(rule: &Rule, status: PipelineStatus, options: &Options) -> Step {
-    if !rule.runs_here() {
+    if schedules(rule) {
         match status {
             PipelineStatus::Running => {}
             PipelineStatus::TurnedOff => {
@@ -205,7 +206,7 @@ fn connections(
 
 #[cfg(test)]
 mod tests {
-    use sentry_rules::Count;
+    use log_sentry_openobserve::Count;
 
     use super::*;
 
