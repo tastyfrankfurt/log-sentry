@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use crate::{Credentials, OpenObserveConfig};
-use log_sentry_detection::{DELAY_MINUTES, Origin, Rule};
+use log_sentry_detection::{DELAY_MINUTES, Origin, Rule, RuleStatus};
 use reqwest::{Method, RequestBuilder, Url};
 use secrecy::ExposeSecret;
 use sentry_core::http::{self, HttpError, RetryPolicy, read_json, send};
@@ -31,35 +31,6 @@ impl Installed {
     fn runs(&self, rule: &Rule) -> bool {
         self.sql == limited(rule) && self.period == Some(rule.period_minutes)
     }
-}
-
-/// How a rule is installed in OpenObserve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PipelineStatus {
-    Running,
-    TurnedOff,
-    Missing,
-    /// It runs another search than the rule has.
-    Different,
-}
-
-/// Looks up the pipelines of `rules`, in the same order. This changes nothing.
-pub async fn pipeline_status(
-    config: &OpenObserveConfig,
-    rules: &[Rule],
-) -> Result<Vec<PipelineStatus>, HttpError> {
-    let installed = Pipelines::new(config, RetryPolicy::default())?
-        .list()
-        .await?;
-    Ok(rules
-        .iter()
-        .map(|rule| match installed.get(&rule.id) {
-            None => PipelineStatus::Missing,
-            Some(found) if !found.enabled => PipelineStatus::TurnedOff,
-            Some(found) if !found.runs(rule) => PipelineStatus::Different,
-            Some(_) => PipelineStatus::Running,
-        })
-        .collect())
 }
 
 /// Reads and changes the scheduled pipelines in OpenObserve.
@@ -116,6 +87,20 @@ impl Pipelines {
             credentials: config.credentials.clone(),
             retry,
         })
+    }
+
+    /// Looks up the pipelines of `rules`, in the same order.
+    pub(crate) async fn status(&self, rules: &[Rule]) -> Result<Vec<RuleStatus>, HttpError> {
+        let installed = self.list().await?;
+        Ok(rules
+            .iter()
+            .map(|rule| match installed.get(&rule.id) {
+                None => RuleStatus::Missing,
+                Some(found) if !found.enabled => RuleStatus::TurnedOff,
+                Some(found) if !found.runs(rule) => RuleStatus::Different,
+                Some(_) => RuleStatus::Running,
+            })
+            .collect())
     }
 
     /// The pipelines that belong to log-sentry, by rule id.

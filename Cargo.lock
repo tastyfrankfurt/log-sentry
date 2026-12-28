@@ -2169,7 +2169,6 @@ dependencies = [
  "log-sentry-openobserve",
  "secrecy",
  "sentry-core",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror",

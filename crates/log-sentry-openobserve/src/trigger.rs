@@ -5,68 +5,16 @@
 
 use std::collections::BTreeMap;
 
-use log_sentry_detection::{Origin, Rule};
+use log_sentry_detection::{Activity, Count, Counted, Origin, Rule, Trigger};
 
 use crate::sigma::Stream;
 
 /// Names under `.test` are never on the internet.
 const TEST_NAME: &str = "log-sentry-replay.test";
-/// The domains that a resolver has to answer itself, see RFC 6761 and 7686.
-const LOCAL: [&str; 4] = [".test", ".invalid", ".localhost", ".onion"];
 /// The most ways to match a rule that are looked at.
 const MAX_WAYS: usize = 2000;
 const MAX_DEPTH: usize = 50;
 const MINUTE: u32 = 60 * 1_000_000;
-
-/// What makes a rule match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Trigger {
-    pub activity: Activity,
-    /// For a rule that counts. Without one, a single time is enough.
-    pub count: Option<Count>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Activity {
-    Lookup {
-        name: String,
-        /// The type of record, such as `A`.
-        record: String,
-    },
-    Connection {
-        source: Option<String>,
-        target: Option<String>,
-        port: Option<u16>,
-        /// Whether the firewall has to block it.
-        blocked: bool,
-    },
-}
-
-/// A rule matches when there is more than this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Count {
-    pub what: Counted,
-    pub more_than: u64,
-    pub minutes: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Counted {
-    Times,
-    Targets,
-    Ports,
-}
-
-impl Activity {
-    /// Whether a resolver answers this lookup without asking the internet.
-    pub fn stays_local(&self) -> bool {
-        matches!(self, Self::Lookup { name, .. } if is_local(name))
-    }
-}
-
-fn is_local(name: &str) -> bool {
-    LOCAL.iter().any(|end| name.ends_with(end))
-}
 
 /// Finds activity that matches a Sigma rule, or says why there is none.
 pub fn trigger(rule: &Rule) -> Result<Trigger, String> {

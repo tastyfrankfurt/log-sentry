@@ -2,16 +2,14 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use log_sentry_detection::{DELAY_MINUTES, INTERVAL_MINUTES, State};
-use log_sentry_openobserve::{ALERT_STREAM, firewall_summary, pipeline_status, schedules};
-use log_sentry_openobserve::{
-    OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError,
+use log_sentry_detection::{
+    DELAY_MINUTES, Domain, INTERVAL_MINUTES, ModuleError, ReplayLogs, RuleHit, State, TestRecord,
 };
-use sentry_core::{REPLAY_STREAM, StateError, TimeRange, http::HttpError};
-use serde::{Deserialize, de::DeserializeOwned};
+use sentry_core::{StateError, TimeRange};
 use thiserror::Error;
 use tokio::{
     net::TcpStream,
@@ -21,13 +19,13 @@ use tracing::{info, warn};
 
 use crate::{
     dns::{Resolver, record_type},
-    past::{Past, Stored, Traffic},
+    past::Past,
     plan::{Options, Plan, Step, Test},
     report::{Outcome, Report, Tested},
 };
 
 const MINUTE: i64 = 60 * 1_000_000;
-/// How long OpenObserve can take to run the rules and store the matches.
+/// How long the log store can take to run the rules and store the matches.
 const SLACK: i64 = 4 * MINUTE;
 const MAX_ROWS: usize = 1000;
 /// How far back [`Replay::past`] looks, which is as far as the updater does.
@@ -61,10 +59,12 @@ pub enum ReplayError {
     NotLogged { server: SocketAddr, seconds: u64 },
     #[error("the log shows the sender as {0:?}, which is not an address")]
     Sender(String),
+    #[error("{0} is not a domain name")]
+    Name(String),
     #[error("cannot read the pipelines")]
-    Pipelines(#[from] HttpError),
+    Status(#[source] ModuleError),
     #[error("cannot read or write the logs")]
-    Search(#[from] SearchError),
+    Search(#[from] ModuleError),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("the clock is set before 1970")]
@@ -76,7 +76,7 @@ pub enum ReplayError {
 pub struct Timing {
     /// Between two lookups for different rules.
     pub gap: Duration,
-    /// Between two looks at OpenObserve.
+    /// Between two looks at the log store.
     pub poll: Duration,
     /// For the first lookup to reach the logs.
     pub log_wait: Duration,
@@ -98,38 +98,19 @@ impl Default for Timing {
 /// Tests the rules that the updater installed.
 #[derive(Debug, Clone)]
 pub struct Replay {
-    config: OpenObserveConfig,
-    logs: OpenObserveClient,
+    module: Arc<dyn ReplayLogs>,
     server: SocketAddr,
     timing: Timing,
 }
 
-#[derive(Deserialize)]
-struct Logged {
-    client: String,
-}
-
-#[derive(Deserialize)]
-struct Match {
-    rule_id: String,
-    device: Option<String>,
-    target: Option<String>,
-    last_seen: i64,
-}
-
 impl Replay {
-    /// `server` is the Pi-hole whose log OpenObserve has.
-    pub fn new(
-        config: &OpenObserveConfig,
-        server: SocketAddr,
-        timing: Timing,
-    ) -> Result<Self, HttpError> {
-        Ok(Self {
-            config: config.clone(),
-            logs: OpenObserveClient::new(config, OpenObserveOptions::default())?,
+    /// `server` is the Pi-hole whose log the log store has.
+    pub fn new(module: Arc<dyn ReplayLogs>, server: SocketAddr, timing: Timing) -> Self {
+        Self {
+            module,
             server,
             timing,
-        })
+        }
     }
 
     /// Works out how to test each rule. This sends no traffic.
@@ -147,28 +128,35 @@ impl Replay {
         if let Some(id) = options.only.iter().find(known) {
             return Err(ReplayError::UnknownRule(id.clone()));
         }
-        let status = pipeline_status(&self.config, &rules).await?;
-        Ok(Plan::new(rules.into_iter().zip(status).collect(), options))
+        let status = self
+            .module
+            .status(&rules)
+            .await
+            .map_err(ReplayError::Status)?;
+        Ok(Plan::new(
+            self.module.as_ref(),
+            rules.into_iter().zip(status).collect(),
+            options,
+        ))
     }
 
     /// What the rules stored in the last days. This sends no traffic.
     pub async fn past(&self, state_dir: &Path) -> Result<Past, ReplayError> {
-        #[derive(Deserialize)]
-        struct Device {
-            device: String,
-        }
-
         let rules = State::read(state_dir)?.installed.rules;
         if rules.is_empty() {
             return Err(ReplayError::NoRules(state_dir.display().to_string()));
         }
-        let status = pipeline_status(&self.config, &rules).await?;
+        let status = self
+            .module
+            .status(&rules)
+            .await
+            .map_err(ReplayError::Status)?;
         let installed: Vec<_> = rules
             .into_iter()
             .zip(status)
             // The "rules" service runs the others, without a pipeline.
             .map(|(rule, status)| {
-                let status = schedules(&rule).then_some(status);
+                let status = self.module.schedules(&rule).then_some(status);
                 (rule, status)
             })
             .collect();
@@ -177,22 +165,17 @@ impl Replay {
             start: now - PAST_DAYS * DAY,
             end: now,
         };
-        let traffic: Vec<Traffic> = self.rows(&firewall_summary(), range, MAX_ROWS).await?;
-        let devices: Vec<Device> = self
-            .rows(
-                &format!("SELECT device FROM \"{REPLAY_STREAM}\" GROUP BY device"),
-                range,
-                MAX_ROWS,
-            )
-            .await?;
-        let devices: Vec<String> = devices.into_iter().map(|row| row.device).collect();
-        let sql = format!(
-            "SELECT rule_id, max(rule_title) AS rule_title, device, count(*) AS matches, \
-             max(_timestamp) AS stored_at FROM \"{ALERT_STREAM}\" GROUP BY rule_id, device"
-        );
-        let stored: Vec<Stored> = self.rows(&sql, range, MAX_PAST_ROWS).await?;
+        let traffic = self.module.traffic(range).await?;
+        let devices = self.module.test_devices(range).await?;
+        let stored = self.module.stored(range, MAX_PAST_ROWS).await?;
         Ok(Past::new(
-            PAST_DAYS, now, traffic, &installed, stored, &devices,
+            self.module.name(),
+            PAST_DAYS,
+            now,
+            traffic,
+            &installed,
+            stored,
+            &devices,
         ))
     }
 
@@ -232,7 +215,7 @@ impl Replay {
         };
         // Written first, so that the review of the matches knows about the test
         // even if it is stopped. The longest wait is a little over 20 minutes.
-        self.store(&report.running_rows(started_at + 40 * MINUTE))
+        self.store(&report.running_records(started_at + 40 * MINUTE))
             .await?;
         self.send(&mut resolver, &tests).await?;
         info!(lines = report.sent, "sent the traffic");
@@ -244,21 +227,19 @@ impl Replay {
             }
         }
         report.ended_at = now()?;
-        self.store(&report.rows()).await?;
+        self.store(&report.records()).await?;
         Ok(report)
     }
 
     /// The address that the log shows for the first lookup.
     async fn sender(&self, marker: &str, started_at: i64) -> Result<IpAddr, ReplayError> {
-        // The name is made here, so it is safe in the query.
-        let sql =
-            format!("SELECT client FROM \"pihole\" WHERE action = 'query' AND domain = '{marker}'");
+        let name = Domain::parse(marker).ok_or_else(|| ReplayError::Name(marker.to_owned()))?;
         let start = Instant::now();
         loop {
-            let rows: Vec<Logged> = self.search(&sql, started_at).await?;
-            if let Some(row) = rows.into_iter().next() {
-                let address = row.client.parse::<IpAddr>();
-                return address.map_err(|_| ReplayError::Sender(row.client));
+            let range = since(started_at)?;
+            if let Some(client) = self.module.looked_up_by(&name, range).await? {
+                let address = client.parse::<IpAddr>();
+                return address.map_err(|_| ReplayError::Sender(client));
             }
             if start.elapsed() >= self.timing.log_wait {
                 return Err(ReplayError::NotLogged {
@@ -320,7 +301,7 @@ impl Replay {
     /// Looks for matches until all are there or every rule had time to run.
     async fn wait(&self, report: &mut Report, marker: &str) -> Result<(), ReplayError> {
         let sent_at = now()?;
-        let local = |test: &Tested| test.outcome == waiting() && !schedules(&test.rule);
+        let local = |test: &Tested| test.outcome == waiting() && !self.module.schedules(&test.rule);
         let until = match self.timing.match_wait {
             Some(wait) => sent_at + i64::try_from(wait.as_micros()).unwrap_or(i64::MAX / 2),
             None => deadline(sent_at, report.tests.iter().any(local)),
@@ -329,19 +310,17 @@ impl Replay {
             minutes = (until - sent_at) / MINUTE + 1,
             "waiting for the rules to run, at most this long"
         );
-        // The address was parsed, so it is safe in the query.
-        let sql = format!(
-            "SELECT rule_id, device, target, max(last_seen) AS last_seen \
-             FROM \"{ALERT_STREAM}\" WHERE device = '{}' GROUP BY rule_id, device, target",
-            report.device
-        );
         loop {
-            let found: Vec<Match> = self.search(&sql, report.started_at).await?;
-            let is_marker = |row: &Match| row.target.as_deref() == Some(marker);
+            let range = since(report.started_at)?;
+            let found = self
+                .module
+                .matches_about(report.device, range, MAX_ROWS)
+                .await?;
+            let is_marker = |row: &RuleHit| row.target.as_deref() == Some(marker);
             report.false_alarm |= found.iter().any(is_marker);
             for test in &mut report.tests {
-                let seen = |row: &Match| row.rule_id == test.rule.id && is_ours(row, test);
-                let new = |row: &&Match| row.last_seen >= report.started_at;
+                let seen = |row: &RuleHit| row.rule_id == test.rule.id && is_ours(row, test);
+                let new = |row: &&RuleHit| row.last_seen >= report.started_at;
                 if test.outcome == waiting() && found.iter().filter(new).any(seen) {
                     test.outcome = Outcome::Passed;
                 }
@@ -366,7 +345,8 @@ impl Replay {
         device: IpAddr,
         started_at: i64,
     ) -> Result<Outcome, ReplayError> {
-        let found: Vec<Match> = self.search(&test.rule.search, started_at).await?;
+        let range = since(started_at)?;
+        let found = self.module.try_rule(&test.rule, range, MAX_ROWS).await?;
         let device = device.to_string();
         // The search starts a little early, so it can find older logs too.
         let matches = found.iter().any(|row| {
@@ -374,7 +354,7 @@ impl Replay {
                 && row.device.as_ref() == Some(&device)
                 && is_ours(row, test)
         });
-        let runner = if !schedules(&test.rule) {
+        let runner = if !self.module.schedules(&test.rule) {
             "the \"rules update --watch\" service"
         } else {
             "its pipeline"
@@ -387,39 +367,21 @@ impl Replay {
         }))
     }
 
-    /// Searches from the start of the test until now.
-    async fn search<T: DeserializeOwned>(
-        &self,
-        sql: &str,
-        started_at: i64,
-    ) -> Result<Vec<T>, ReplayError> {
-        let range = TimeRange {
-            // The log can have a slightly different clock.
-            start: started_at - MINUTE,
-            end: now()? + MINUTE,
-        };
-        self.rows(sql, range, MAX_ROWS).await
-    }
-
-    /// A stream that does not exist yet has no rows.
-    async fn rows<T: DeserializeOwned>(
-        &self,
-        sql: &str,
-        range: TimeRange,
-        limit: usize,
-    ) -> Result<Vec<T>, ReplayError> {
-        match self.logs.search(sql, range, limit).await {
-            Err(error) if error.is_missing_stream() => Ok(Vec::new()),
-            found => Ok(found?.parse()?),
-        }
-    }
-
-    async fn store(&self, rows: &[serde_json::Value]) -> Result<(), ReplayError> {
-        if !rows.is_empty() {
-            self.logs.write(REPLAY_STREAM, rows).await?;
+    async fn store(&self, records: &[TestRecord]) -> Result<(), ReplayError> {
+        if !records.is_empty() {
+            self.module.store_tests(records).await?;
         }
         Ok(())
     }
+}
+
+/// From the start of a test until now.
+fn since(started_at: i64) -> Result<TimeRange, ReplayError> {
+    Ok(TimeRange {
+        // The log can have a slightly different clock.
+        start: started_at - MINUTE,
+        end: now()? + MINUTE,
+    })
 }
 
 /// The outcome of a test that has not reacted yet.
@@ -443,7 +405,7 @@ fn expected(test: &Test) -> Tested {
     }
 }
 
-fn is_ours(row: &Match, test: &Tested) -> bool {
+fn is_ours(row: &RuleHit, test: &Tested) -> bool {
     test.target.as_ref().is_none_or(|target| {
         let found = row.target.as_ref();
         found.is_some_and(|found| found.eq_ignore_ascii_case(target))

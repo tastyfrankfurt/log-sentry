@@ -17,6 +17,7 @@ pub mod kql;
 mod list;
 mod module;
 mod network;
+mod replay;
 mod review;
 mod rule;
 mod sentinel;
@@ -34,6 +35,10 @@ pub use module::{
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
 pub use network::Network;
+pub use replay::{
+    Activity, Count, Counted, Direction, ReplayLogs, RuleHit, RuleStatus, StoredMatches,
+    TestRecord, TestResult, Traffic, Trigger,
+};
 pub use review::{
     Allowed, Blocked, Contact, Domain, Found, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };

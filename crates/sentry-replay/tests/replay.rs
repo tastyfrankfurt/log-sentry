@@ -9,8 +9,8 @@ use std::{
 };
 
 use log_sentry_detection::{Archive, Rule, RuleFile, RuleSet, State, convert};
-use log_sentry_openobserve::SqlConverter;
-use log_sentry_openobserve::{Credentials, OpenObserveConfig};
+use log_sentry_openobserve::{Credentials, OpenObserve, OpenObserveConfig, SqlConverter};
+use sentry_core::http::RetryPolicy;
 use sentry_replay::{Options, Outcome, Replay, ReplayError, Timing};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
@@ -191,7 +191,8 @@ fn replay(url: &str, dns: SocketAddr) -> Replay {
         log_wait: Duration::from_millis(50),
         match_wait: Some(Duration::from_millis(50)),
     };
-    Replay::new(&config, dns, timing).unwrap()
+    let module = OpenObserve::new(&config, RetryPolicy::default()).unwrap();
+    Replay::new(Arc::new(module), dns, timing)
 }
 
 const NAMES: [&str; 3] = [

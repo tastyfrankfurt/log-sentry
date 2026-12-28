@@ -36,8 +36,8 @@ pub enum OpenObserveError {
 /// Runs rules in OpenObserve.
 #[derive(Debug, Clone)]
 pub struct OpenObserve {
-    logs: OpenObserveClient,
-    pipelines: Pipelines,
+    pub(crate) logs: OpenObserveClient,
+    pub(crate) pipelines: Pipelines,
     converter: SqlConverter,
 }
 
@@ -55,7 +55,7 @@ impl OpenObserve {
     }
 
     /// The rows, and whether there were more than the limit allowed.
-    async fn rows<T: DeserializeOwned>(
+    pub(crate) async fn rows<T: DeserializeOwned>(
         &self,
         sql: &str,
         range: TimeRange,
@@ -73,7 +73,7 @@ impl OpenObserve {
 
 /// Whether a pipeline can run the rule. A pipeline covers each period once, so
 /// one for a Sigma rule that counts over a day would only run at midnight.
-pub fn schedules(rule: &Rule) -> bool {
+fn schedules(rule: &Rule) -> bool {
     rule.origin != Origin::Sigma || rule.period_minutes <= INTERVAL_MINUTES
 }
 
