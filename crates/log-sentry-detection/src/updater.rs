@@ -112,10 +112,29 @@ pub struct Report {
     pub changed: Vec<Rule>,
     pub removed: Vec<Rule>,
     pub unchanged: usize,
-    /// Rules that failed on the logs or matched too much, with the reason.
+    /// Rules that are not installed, with the reason.
     pub held_back: Vec<(Rule, String)>,
+    /// Installed rules that now match too much, with the reason. They stay.
+    pub noisy: Vec<(Rule, String)>,
     /// Rules for these logs that cannot be used.
     pub skipped: Vec<Skipped>,
+}
+
+/// What an update found out about the rules that it does not simply install.
+#[derive(Debug, Default)]
+struct Checked {
+    held_back: Vec<(Rule, String)>,
+    noisy: Vec<(Rule, String)>,
+    skipped: Vec<Skipped>,
+}
+
+/// Why a rule did not pass the test on past logs.
+#[derive(Debug, Error)]
+enum Problem {
+    #[error("{0} rejects it: {1}")]
+    Rejected(&'static str, String),
+    #[error("it matched {0} devices in the past logs")]
+    Noisy(usize),
 }
 
 /// Where to download the rules.
@@ -213,18 +232,19 @@ impl Updater {
                 }
             },
         };
-        let (rules, held_back) = self.choose(&state, conversion.rules, now).await?;
+        let (rules, mut checked) = self.choose(&state, conversion.rules, now).await?;
+        checked.skipped = conversion.skipped;
         let next = RuleSet {
             commit: archive.commit,
             sentinel_commit,
             rules,
         };
         if dry_run {
-            let report = compare(&state.installed, &next, held_back, conversion.skipped);
+            let report = compare(&state.installed, &next, checked);
             check_count(&state.installed, &next)?;
             return Ok(report);
         }
-        self.apply(held_back, conversion.skipped, move |state| {
+        self.apply(checked, move |state| {
             state.updated_at = Some(now);
             if sentinel_checked {
                 state.sentinel_checked_at = Some(now);
@@ -253,9 +273,10 @@ impl Updater {
         }
         let files = sentinel.files_of(&commit, &self.options.retry).await?;
         let (rules, skipped) = convert_sentinel(&commit, &files, self.module.converter());
-        let (new, held_back) = self.choose(&state, rules, now).await?;
+        let (new, mut checked) = self.choose(&state, rules, now).await?;
+        checked.skipped = skipped;
         let report = self
-            .apply(held_back, skipped, |state| {
+            .apply(checked, |state| {
                 state.sentinel_checked_at = Some(now);
                 let mut next = state.installed.clone();
                 next.sentinel_commit = Some(commit);
@@ -267,25 +288,36 @@ impl Updater {
         Ok(Some(report))
     }
 
-    /// Splits rules into those to install, and those to hold back and why.
+    /// Returns the rules to install, and what is wrong with the others.
     async fn choose(
         &self,
         state: &State,
         candidates: Vec<Rule>,
         now: i64,
-    ) -> Result<(Vec<Rule>, Vec<(Rule, String)>), UpdateError> {
-        let mut held_back = Vec::new();
+    ) -> Result<(Vec<Rule>, Checked), UpdateError> {
+        let mut checked = Checked::default();
         let mut rules = Vec::new();
         for rule in candidates {
             if state.disabled.contains(&rule.id) {
-                held_back.push((rule, TURNED_OFF.into()));
-            } else if let Some(reason) = self.problem(&rule, now).await? {
-                held_back.push((rule, reason));
-            } else {
+                checked.held_back.push((rule, TURNED_OFF.into()));
+                continue;
+            }
+            let Some(problem) = self.problem(&rule, now).await? else {
                 rules.push(rule);
+                continue;
+            };
+            let mut installed = state.installed.rules.iter();
+            match installed.find(|old| old.id == rule.id) {
+                // It could be seeing an attack that spreads. The installed
+                // version stays, because the new one may be what is wrong.
+                Some(old) if matches!(problem, Problem::Noisy(_)) => {
+                    checked.noisy.push((old.clone(), problem.to_string()));
+                    rules.push(old.clone());
+                }
+                _ => checked.held_back.push((rule, problem.to_string())),
             }
         }
-        Ok((rules, held_back))
+        Ok((rules, checked))
     }
 
     /// Installs a set and remembers the one before it. `change` makes the set
@@ -295,8 +327,7 @@ impl Updater {
     /// in that time. So this reads the state again and keeps what they did.
     async fn apply(
         &self,
-        mut held_back: Vec<(Rule, String)>,
-        skipped: Vec<Skipped>,
+        mut checked: Checked,
         change: impl FnOnce(&mut State) -> RuleSet,
     ) -> Result<Report, UpdateError> {
         let _lock = self.lock().await?;
@@ -310,8 +341,12 @@ impl Updater {
             .partition(|rule| state.disabled.contains(&rule.id));
         next.rules = rules;
         let off: Vec<Rule> = off;
-        held_back.extend(off.into_iter().map(|rule| (rule, TURNED_OFF.into())));
-        let report = compare(&state.installed, &next, held_back, skipped);
+        let off = off.into_iter().map(|rule| (rule, TURNED_OFF.into()));
+        checked.held_back.extend(off);
+        checked
+            .noisy
+            .retain(|(rule, _)| !state.disabled.contains(&rule.id));
+        let report = compare(&state.installed, &next, checked);
 
         check_count(&state.installed, &next)?;
         self.replace(&state.installed, &next).await?;
@@ -368,16 +403,13 @@ impl Updater {
     }
 
     /// Tries a rule on past logs. Returns why it cannot be used, if so.
-    async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<String>, UpdateError> {
+    async fn problem(&self, rule: &Rule, now: i64) -> Result<Option<Problem>, UpdateError> {
         let mut devices = BTreeSet::new();
         for range in self.test_ranges(rule, now) {
             let found = match self.module.search(rule, range, MAX_TEST_ROWS).await {
                 Ok(found) => found,
                 Err(ModuleError::Rejected(message)) => {
-                    return Ok(Some(format!(
-                        "{} rejects it: {message}",
-                        self.module.name()
-                    )));
+                    return Ok(Some(Problem::Rejected(self.module.name(), message)));
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -389,10 +421,7 @@ impl Updater {
         // A serious rule is never held back for this. If it matches many
         // devices, that may be the attack.
         if rule.level <= Level::Medium && devices.len() > self.options.max_devices {
-            return Ok(Some(format!(
-                "it matched {} devices in the past logs",
-                devices.len()
-            )));
+            return Ok(Some(Problem::Noisy(devices.len())));
         }
         Ok(None)
     }
@@ -447,12 +476,7 @@ fn micros(duration: Duration) -> i64 {
     i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
 }
 
-fn compare(
-    old: &RuleSet,
-    new: &RuleSet,
-    held_back: Vec<(Rule, String)>,
-    skipped: Vec<Skipped>,
-) -> Report {
+fn compare(old: &RuleSet, new: &RuleSet, checked: Checked) -> Report {
     let mut before: BTreeMap<&str, &Rule> = old
         .rules
         .iter()
@@ -465,8 +489,9 @@ fn compare(
         changed: Vec::new(),
         removed: Vec::new(),
         unchanged: 0,
-        held_back,
-        skipped,
+        held_back: checked.held_back,
+        noisy: checked.noisy,
+        skipped: checked.skipped,
     };
     for rule in &new.rules {
         match before.remove(rule.id.as_str()) {

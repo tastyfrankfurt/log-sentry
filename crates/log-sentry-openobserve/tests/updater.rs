@@ -482,6 +482,46 @@ async fn an_update_does_not_undo_a_rollback() {
     );
     assert!(setup.updater.state().unwrap().paused);
 }
+#[tokio::test]
+async fn an_installed_rule_that_matches_too_much_stays() {
+    let setup = setup(&[rule(1, "medium", "first"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    let devices: Vec<Value> = (0..6)
+        .map(|n| json!({ "device": format!("192.168.1.{n}") }))
+        .collect();
+    let hits = json!({ "hits": devices });
+    {
+        let mut world = setup.world.lock().unwrap();
+        world.searches = vec![("first", 200, hits.clone()), ("second", 200, hits)];
+        world.changes.clear();
+    }
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.unchanged, report.held_back.len()), (2, 0));
+    assert_eq!(report.noisy[0].0.id, id(1));
+    assert_eq!(report.noisy[0].1, "it matched 6 devices in the past logs");
+
+    // A new version that matches too much does not replace it.
+    setup.world.lock().unwrap().archive =
+        archive(&[rule(1, "medium", "second"), rule(2, "high", "two")]);
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.unchanged, report.noisy.len()), (2, 1));
+
+    // One that OpenObserve rejects cannot stay.
+    setup.world.lock().unwrap().searches = vec![("second", 400, json!({ "message": "no" }))];
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!((report.removed.len(), report.held_back.len()), (1, 1));
+    assert!(
+        setup
+            .world
+            .lock()
+            .unwrap()
+            .changes
+            .iter()
+            .all(|c| c.starts_with("delete"))
+    );
+}
+
 #[test]
 fn says_why_a_rule_cannot_be_used() {
     let edit = |number: u8, from: &str, to: &str| {

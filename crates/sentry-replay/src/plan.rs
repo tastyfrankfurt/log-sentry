@@ -10,7 +10,8 @@ const MAX_TIMES: u64 = 1200;
 /// How far to go over the limit of a rule, in case a few get lost.
 const EXTRA_PERCENT: u64 = 5;
 const EXTRA: u64 = 3;
-/// Reserved for documentation, so nothing answers there. See RFC 5737.
+/// Reserved for documentation, so nothing answers there. See RFC 5737. The
+/// lists of known bad addresses leave its network out.
 const NOWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 /// Nothing usually listens on these ports.
 const FIRST_PORT: u16 = 47_001;

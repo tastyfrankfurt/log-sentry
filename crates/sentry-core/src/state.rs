@@ -98,3 +98,20 @@ impl StateLock {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_one_can_hold_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = || StateLock::acquire(dir.path(), "x.lock");
+        let wait = LOCK_POLL * 3;
+
+        let held = lock().await.unwrap();
+        assert!(tokio::time::timeout(wait, lock()).await.is_err());
+        drop(held);
+        assert!(tokio::time::timeout(wait, lock()).await.is_ok());
+    }
+}

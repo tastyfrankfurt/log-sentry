@@ -25,7 +25,7 @@ pub use archive::{Archive, ArchiveError, RuleFile};
 pub use counting::Counting;
 pub use download::{DEFAULT_SOURCE, DownloadError};
 pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState};
-pub use list::{Format, List, ListError, known_lists};
+pub use list::{Format, Index, List, ListError, known_lists};
 pub use module::{
     Connection, Connections, DetectionModule, Lookup, Lookups, Match, ModuleError, ModuleFuture,
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
