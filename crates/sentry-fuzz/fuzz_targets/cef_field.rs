@@ -2,7 +2,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use sentry_detect::cef;
+use log_sentry_openobserve::cef;
 
 fuzz_target!(|input: (&str, &str)| {
     let (extension, extra) = input;

@@ -98,7 +98,10 @@ fn about(detector: &str) -> &'static str {
             "A published Sigma rule matched something that a device did. The first log line \
              describes the rule. The lines that start with \"match\" are what it matched. The \
              other lines show what the same device did around that time, and whether other \
-             devices contacted the same target in the last 7 days."
+             devices contacted the same target in the last 7 days. If the device is unknown and \
+             the target is an address on the internet, the target is the attacker. The \
+             \"blocked\" lines are what the firewall stopped, and the \"firewall\" lines are \
+             connections that it allowed."
         }
         _ => "A detector found unusual activity.",
     }

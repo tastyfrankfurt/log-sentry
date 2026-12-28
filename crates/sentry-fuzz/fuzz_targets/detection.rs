@@ -23,17 +23,17 @@ use tempfile::TempDir;
 
 const ALLOWED: &str = "192.0.2.53";
 const QUERIES: [&str; 11] = [
-    include_str!("../../sentry-detect/sql/ips_alerts.sql"),
+    include_str!("../../log-sentry-openobserve/sql/ips_alerts.sql"),
     include_str!("../../sentry-detect/sql/device_addresses.sql"),
-    include_str!("../../sentry-detect/sql/device_dns.sql"),
+    include_str!("../../log-sentry-openobserve/sql/device_dns.sql"),
     include_str!("../../sentry-detect/sql/bypass_devices.sql"),
     include_str!("../../sentry-detect/sql/bypass_lines.sql"),
-    include_str!("../../sentry-detect/sql/sigma_matches.sql"),
-    include_str!("../../sentry-detect/sql/target_dns.sql"),
-    include_str!("../../sentry-detect/sql/target_firewall.sql"),
-    include_str!("../../sentry-detect/sql/device_firewall.sql"),
-    include_str!("../../sentry-detect/sql/device_blocked.sql"),
-    include_str!("../../sentry-detect/sql/replay_tests.sql"),
+    include_str!("../../log-sentry-openobserve/sql/sigma_matches.sql"),
+    include_str!("../../log-sentry-openobserve/sql/target_dns.sql"),
+    include_str!("../../log-sentry-openobserve/sql/target_firewall.sql"),
+    include_str!("../../log-sentry-openobserve/sql/device_firewall.sql"),
+    include_str!("../../log-sentry-openobserve/sql/device_blocked.sql"),
+    include_str!("../../log-sentry-openobserve/sql/replay_tests.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -403,7 +403,7 @@ fuzz_target!(|input: Input| {
         Box::new(PiholeBypass::new(vec![
             ALLOWED.parse().expect("an address"),
         ])),
-        Box::new(SigmaMatch),
+        Box::new(SigmaMatch::new(setup.client.clone())),
     ];
     let scanner = Scanner::new(
         setup.client.clone(),

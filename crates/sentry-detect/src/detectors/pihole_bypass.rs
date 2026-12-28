@@ -1,15 +1,16 @@
 use std::net::IpAddr;
 
-use log_sentry_openobserve::{OpenObserveClient, SearchError};
+use log_sentry_detection::ModuleError;
+use log_sentry_openobserve::{
+    OpenObserveClient,
+    sql::{Param, render},
+};
 use sentry_core::{Case, TimeRange};
 use serde::Deserialize;
 use tracing::warn;
 
 use super::{MAX_CASE_LINES, one_line};
-use crate::{
-    Detector, DetectorFuture,
-    sql::{Param, render},
-};
+use crate::{Detector, DetectorFuture};
 
 const DEVICES_SQL: &str = include_str!("../../sql/bypass_devices.sql");
 const LINES_SQL: &str = include_str!("../../sql/bypass_lines.sql");
@@ -44,7 +45,7 @@ impl PiholeBypass {
         &self,
         client: &OpenObserveClient,
         range: TimeRange,
-    ) -> Result<Vec<Case>, SearchError> {
+    ) -> Result<Vec<Case>, ModuleError> {
         let sql = render(
             DEVICES_SQL,
             &[

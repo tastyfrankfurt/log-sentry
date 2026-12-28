@@ -8,7 +8,8 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Archive, DetectionModule, ModuleError, Origin, Rule, RuleFile, convert, convert_sentinel,
+    Archive, Blocked, DetectionModule, ModuleError, Origin, ReviewLogs, Rule, RuleFile, Target,
+    convert, convert_sentinel,
 };
 use log_sentry_openobserve::{
     Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
@@ -79,17 +80,21 @@ fn rules() -> Vec<Rule> {
     conversion.rules
 }
 
-#[tokio::test]
-#[ignore = "needs a throwaway OpenObserve"]
-async fn rules_run_in_a_real_openobserve() {
-    let config = OpenObserveConfig {
+fn config() -> OpenObserveConfig {
+    OpenObserveConfig {
         url: env::var("TEST_OPENOBSERVE_URL").unwrap(),
         org: "default".into(),
         credentials: Credentials {
             user: env::var("TEST_OPENOBSERVE_USER").unwrap(),
             password: env::var("TEST_OPENOBSERVE_PASSWORD").unwrap().into(),
         },
-    };
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn rules_run_in_a_real_openobserve() {
+    let config = config();
     let logs = OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let now = i64::try_from(now.as_micros()).unwrap();
@@ -155,4 +160,84 @@ async fn rules_run_in_a_real_openobserve() {
     module.install(&[]).await.unwrap();
     let status = pipeline_status(&config, &rules).await.unwrap();
     assert_eq!(status, vec![PipelineStatus::Missing; rules.len()]);
+}
+
+/// Runs every search of the review, for a device and for an attacker.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn the_review_reads_a_real_openobserve() {
+    const HOME: &str = "192.168.7.2";
+    const ATTACKER: &str = "198.51.100.77";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time = i64::try_from(now.as_micros()).unwrap() - 5 * MINUTE;
+
+    let cef = |class: &str, fields: &str| {
+        json!({ "_timestamp": time, "log_type": "system",
+            "message": format!("0|Ubiquiti|UniFi Network|1.0|{class}|4|proto=TCP {fields}") })
+    };
+    let blocked = |port: u16, extra: &str| {
+        let fields = format!("dpt={port} UNIFIsrcClientIp={ATTACKER} UNIFIdstDeviceIp={HOME}");
+        cef("203|Blocked by Firewall", &format!("{fields}{extra}"))
+    };
+    let connections = [
+        blocked(3389, ""),
+        // It has two sources, so it is not clear who it is from.
+        blocked(3390, &format!(" UNIFIsrcClientIp={HOME}")),
+        cef("200|Threat Detected", &format!("src={ATTACKER} dst={HOME}")),
+        json!({ "_timestamp": time, "log_type": "firewall", "src_ip": ATTACKER,
+            "dst_ip": HOME, "dst_port": 8443, "message": "allowed" }),
+    ];
+    logs.write("unifi", &connections).await.unwrap();
+    let lookup = json!({ "_timestamp": time, "timestamp": "T", "action": "query",
+        "client": HOME, "domain": "review.example", "qtype": "A" });
+    logs.write("pihole", &[lookup]).await.unwrap();
+    let found = json!({ "_timestamp": time, "rule_id": "review", "device": null,
+        "target": ATTACKER, "detail": "d", "rule_title": "t", "rule_level": "high",
+        "rule_author": "a", "rule_about": "b", "rule_url": "u", "source_stream": "unifi",
+        "matches": 2, "last_seen": time });
+    // A column only exists once a row has had a value in it.
+    let mut other = found.clone();
+    other["rule_id"] = "other".into();
+    other["device"] = HOME.into();
+    logs.write("sigma_alerts", &[found, other]).await.unwrap();
+    let test = json!({ "_timestamp": time, "run_id": "1", "rule_id": "review", "device": HOME,
+        "target": "", "started_at": time, "ended_at": time + 1, "result": "sent" });
+    logs.write("log_sentry_replay", &[test]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: time - MINUTE,
+        end: time + MINUTE,
+    };
+    let attacker = ATTACKER.parse().unwrap();
+    let matches = logs.matches(range, 10).await.unwrap().rows;
+    let found = matches.iter().find(|row| row.rule_id == "review").unwrap();
+    assert_eq!((&found.device, found.matches), (&None, 2));
+    assert_eq!(found.target.as_deref(), Some(ATTACKER));
+    assert_eq!(logs.rule_tests(range, 10).await.unwrap()[0].device, HOME);
+
+    let expected = Blocked {
+        dst_ip: Some(HOME.into()),
+        dst_port: Some("3389".into()),
+        protocol: Some("TCP".into()),
+    };
+    assert_eq!(logs.blocked(attacker, range, 10).await.unwrap(), [expected]);
+    let allowed = logs.allowed(attacker, range, 10).await.unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].dst_ip.as_deref(), Some(HOME));
+    assert_eq!(allowed[0].dst_port, Some(8443));
+    let alerts = logs.intrusion_alerts(attacker, range, 10).await.unwrap();
+    assert_eq!(alerts.len(), 1);
+
+    for (target, device) in [(HOME, ATTACKER), ("review.example", HOME)] {
+        let target = Target::parse(target).unwrap();
+        let contacts = logs.contacts(&target, range, 10).await.unwrap();
+        assert_eq!(contacts[0].device.as_deref(), Some(device));
+    }
+    let lookups = logs
+        .lookups_near(HOME.parse().unwrap(), time, MINUTE, 10)
+        .await
+        .unwrap();
+    assert_eq!(lookups[0].domain, "review.example");
 }

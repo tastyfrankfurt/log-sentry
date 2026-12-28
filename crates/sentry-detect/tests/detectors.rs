@@ -251,7 +251,8 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
         end: 140 * MINUTE,
     };
 
-    let mut cases = SigmaMatch.detect(&client, range).await.unwrap();
+    let review = SigmaMatch::new(client.clone());
+    let mut cases = review.detect(&client, range).await.unwrap();
 
     let keys: Vec<&str> = cases.iter().map(|case| case.key.as_str()).collect();
     assert_eq!(
@@ -266,7 +267,7 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
     // Matches are stored late, so the search runs half an hour behind.
     assert_eq!(queries(&server).await[0]["end_time"], 110 * MINUTE);
 
-    SigmaMatch.enrich(&client, &mut cases[0]).await.unwrap();
+    review.enrich(&client, &mut cases[0]).await.unwrap();
     assert_eq!(
         cases[0].lines,
         [
@@ -295,12 +296,12 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
     assert_eq!(cases[0].rule.as_ref().unwrap().author, "An author");
 
     // A wider search that finds the same is not worth another question.
-    assert!(!SigmaMatch.widen(&client, &mut cases[0]).await.unwrap());
+    assert!(!review.widen(&client, &mut cases[0]).await.unwrap());
     let last = queries(&server).await.pop().unwrap();
     assert_eq!(last["start_time"], time - 120 * MINUTE);
 
     // A target that is not a plain name never gets into a search.
-    SigmaMatch.enrich(&client, &mut cases[2]).await.unwrap();
+    review.enrich(&client, &mut cases[2]).await.unwrap();
     for query in queries(&server).await {
         assert!(!query["sql"].as_str().unwrap().contains("a'b"), "{query}");
     }
@@ -311,11 +312,15 @@ async fn no_rule_has_matched_until_the_stream_exists() {
     let missing = json!({ "message": "Search stream not found: sigma_alerts" });
     let server = mock_matches(400, missing).await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = SigmaMatch.detect(&mock_client(&server), range).await;
+    let client = mock_client(&server);
+    let review = SigmaMatch::new(client.clone());
+    let cases = review.detect(&client, range).await;
     assert_eq!(cases.unwrap(), []);
 
     let server = mock_matches(400, json!({ "message": "unknown field" })).await;
-    let cases = SigmaMatch.detect(&mock_client(&server), range).await;
+    let client = mock_client(&server);
+    let review = SigmaMatch::new(client.clone());
+    let cases = review.detect(&client, range).await;
     assert!(cases.is_err());
 }
 
@@ -329,7 +334,7 @@ async fn a_flood_of_matches_is_handled_in_parts() {
     let state = tempfile::tempdir().unwrap();
     let scanner = Scanner::new(
         mock_client(&server),
-        vec![Box::new(SigmaMatch)],
+        vec![Box::new(SigmaMatch::new(mock_client(&server)))],
         ScanOptions::default(),
         state.path(),
     );
