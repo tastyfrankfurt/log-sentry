@@ -48,7 +48,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 
 For an attack from the internet, the review adds what the firewall blocked and allowed from the attacker's address, and the IPS alerts that name it.
 
-The queries are in `crates/sentry-detect/sql` and `crates/log-sentry-openobserve/sql`. The same activity is reported at most once every 24 hours.
+The queries are in `crates/log-sentry-openobserve/sql`. The same activity is reported at most once every 24 hours.
 
 To run it with Docker, put the OpenObserve password in `secrets/openobserve_password`, put these settings in `.env`, and start it with `docker compose --profile detect up -d --build detect`:
 
@@ -483,9 +483,9 @@ A detection module lets log-sentry run its rules in one kind of log store. OpenO
 | `log-sentry-detection` | Everything that does not depend on the log store: it downloads the rules, checks them, tries them on past logs, updates them and rolls them back. It also defines what a module has to do. |
 | `log-sentry-openobserve` | The module for OpenObserve. It turns rules into SQL, installs them as pipelines and stores the matches in `sigma_alerts`. It also has the client that the other crates search and write with. |
 
-A new module implements three traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, `DetectionModule` installs and runs them, and `ReviewLogs` gives the hourly review the matches and related logs. `crates/log-sentry-detection/tests/module.rs` and `crates/sentry-detect/tests/review.rs` have small examples. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
+A new module implements four traits from `log-sentry-detection`: `RuleConverter` turns rules into searches, `DetectionModule` installs and runs them, `ReviewLogs` gives the hourly review the matches and related logs, and `CheckLogs` gives the other checks theirs. `crates/log-sentry-detection/tests/module.rs` and `crates/sentry-detect/tests/module.rs` have small examples. `sentry-cli rules` creates the module in `crates/sentry-cli/src/rules.rs`.
 
-Only the rules and the hourly review are behind this interface. The other checks in `sentry-detect`, the results in `llm_triage` and `sentry-cli replay` still work with OpenObserve only.
+The rules and all the checks in `sentry-detect` are behind this interface. The results in `llm_triage`, the audit mode of the firewall control and `sentry-cli replay` still work with OpenObserve only.
 
 ### Control modules
 

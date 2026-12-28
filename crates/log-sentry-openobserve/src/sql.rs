@@ -2,25 +2,10 @@
 
 use std::{fmt, net::IpAddr};
 
-use log_sentry_detection::Domain;
+use log_sentry_detection::{Domain, Mac};
 
 /// Matches private, loopback, link-local and multicast addresses.
 const PRIVATE: &str = r"^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|22[4-9]\.|23[0-9]\.|255\.|::1$|[fF][cCdDfF]|[fF][eE][89aAbB])";
-
-/// A MAC address in lower case, such as `02:00:5e:00:53:01`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mac(String);
-
-impl Mac {
-    pub fn parse(text: &str) -> Option<Self> {
-        let parts: Vec<&str> = text.split(':').collect();
-        let valid = parts.len() == 6
-            && parts
-                .iter()
-                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()));
-        valid.then(|| Self(text.to_ascii_lowercase()))
-    }
-}
 
 /// A value that is safe to put into a query.
 ///
@@ -51,7 +36,7 @@ impl fmt::Display for Param<'_> {
                 Ok(())
             }
             Self::Domain(value) => write!(f, "'{}'", value.as_str()),
-            Self::Mac(value) => write!(f, "'{}'", value.0),
+            Self::Mac(value) => write!(f, "'{value}'"),
             Self::PrivatePattern => write!(f, "'{PRIVATE}'"),
         }
     }
@@ -79,6 +64,9 @@ mod tests {
     #[test]
     fn queries_do_not_look_like_an_sql_injection() {
         for sql in [
+            include_str!("../sql/bypass_devices.sql"),
+            include_str!("../sql/bypass_lines.sql"),
+            include_str!("../sql/device_addresses.sql"),
             include_str!("../sql/device_blocked.sql"),
             include_str!("../sql/device_dns.sql"),
             include_str!("../sql/device_firewall.sql"),
@@ -104,21 +92,5 @@ mod tests {
             ],
         );
         assert_eq!(sql, "SELECT 5 IN ('10.0.0.1', 'fd00::1') OR ''");
-    }
-
-    #[test]
-    fn only_accepts_real_mac_addresses() {
-        assert_eq!(
-            Mac::parse("02:00:5E:00:53:01"),
-            Some(Mac("02:00:5e:00:53:01".into()))
-        );
-        for text in [
-            "",
-            "02:00:5e:00:53",
-            "02:00:5e:00:53:0'",
-            "02:00:5e:00:53:001",
-        ] {
-            assert_eq!(Mac::parse(text), None, "{text}");
-        }
     }
 }

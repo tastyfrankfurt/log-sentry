@@ -13,7 +13,6 @@ workspace = true
 
 [dependencies]
 log-sentry-detection.workspace = true
-log-sentry-openobserve.workspace = true
 sentry-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,6 +20,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+log-sentry-openobserve.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 wiremock.workspace = true

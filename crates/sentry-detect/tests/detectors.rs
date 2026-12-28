@@ -87,7 +87,10 @@ async fn an_alert_comes_with_dns_from_ten_minutes_either_side() {
         end: 115 * MINUTE,
     };
 
-    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
+    let cases = IpsAlert::new(mock_client(&server))
+        .detect(range)
+        .await
+        .unwrap();
 
     let expected = Case {
         detector: "ips_alert",
@@ -119,7 +122,10 @@ async fn a_device_name_cannot_choose_the_device_or_reach_the_sql() {
     )
     .await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
+    let cases = IpsAlert::new(mock_client(&server))
+        .detect(range)
+        .await
+        .unwrap();
     assert_eq!(cases[0].key, format!("1234 unknown {message}"));
     assert_eq!(cases[0].lines, [message]);
     assert_eq!(queries(&server).await.len(), 1);
@@ -135,7 +141,10 @@ async fn text_in_a_log_row_cannot_pass_for_another_row() {
     )
     .await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
+    let cases = IpsAlert::new(mock_client(&server))
+        .detect(range)
+        .await
+        .unwrap();
     assert_eq!(
         cases[0].lines,
         [
@@ -160,7 +169,10 @@ async fn only_exact_copies_of_an_unclear_alert_are_repeats() {
     )
     .await;
     let range = TimeRange { start: 0, end: 1 };
-    let cases = IpsAlert.detect(&mock_client(&server), range).await.unwrap();
+    let cases = IpsAlert::new(mock_client(&server))
+        .detect(range)
+        .await
+        .unwrap();
     let lines: Vec<&str> = cases.iter().map(|case| case.lines[0].as_str()).collect();
     assert_eq!(lines, [first, second]);
 }
@@ -251,8 +263,8 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
         end: 140 * MINUTE,
     };
 
-    let review = SigmaMatch::new(client.clone());
-    let mut cases = review.detect(&client, range).await.unwrap();
+    let review = SigmaMatch::new(client);
+    let mut cases = review.detect(range).await.unwrap();
 
     let keys: Vec<&str> = cases.iter().map(|case| case.key.as_str()).collect();
     assert_eq!(
@@ -267,7 +279,7 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
     // Matches are stored late, so the search runs half an hour behind.
     assert_eq!(queries(&server).await[0]["end_time"], 110 * MINUTE);
 
-    review.enrich(&client, &mut cases[0]).await.unwrap();
+    review.enrich(&mut cases[0]).await.unwrap();
     assert_eq!(
         cases[0].lines,
         [
@@ -296,12 +308,12 @@ async fn a_rule_match_comes_with_logs_about_the_device_and_the_target() {
     assert_eq!(cases[0].rule.as_ref().unwrap().author, "An author");
 
     // A wider search that finds the same is not worth another question.
-    assert!(!review.widen(&client, &mut cases[0]).await.unwrap());
+    assert!(!review.widen(&mut cases[0]).await.unwrap());
     let last = queries(&server).await.pop().unwrap();
     assert_eq!(last["start_time"], time - 120 * MINUTE);
 
     // A target that is not a plain name never gets into a search.
-    review.enrich(&client, &mut cases[2]).await.unwrap();
+    review.enrich(&mut cases[2]).await.unwrap();
     for query in queries(&server).await {
         assert!(!query["sql"].as_str().unwrap().contains("a'b"), "{query}");
     }
@@ -312,15 +324,13 @@ async fn no_rule_has_matched_until_the_stream_exists() {
     let missing = json!({ "message": "Search stream not found: sigma_alerts" });
     let server = mock_matches(400, missing).await;
     let range = TimeRange { start: 0, end: 1 };
-    let client = mock_client(&server);
-    let review = SigmaMatch::new(client.clone());
-    let cases = review.detect(&client, range).await;
+    let review = SigmaMatch::new(mock_client(&server));
+    let cases = review.detect(range).await;
     assert_eq!(cases.unwrap(), []);
 
     let server = mock_matches(400, json!({ "message": "unknown field" })).await;
-    let client = mock_client(&server);
-    let review = SigmaMatch::new(client.clone());
-    let cases = review.detect(&client, range).await;
+    let review = SigmaMatch::new(mock_client(&server));
+    let cases = review.detect(range).await;
     assert!(cases.is_err());
 }
 
@@ -333,7 +343,6 @@ async fn a_flood_of_matches_is_handled_in_parts() {
     let server = mock_matches(200, json!({ "hits": hits })).await;
     let state = tempfile::tempdir().unwrap();
     let scanner = Scanner::new(
-        mock_client(&server),
         vec![Box::new(SigmaMatch::new(mock_client(&server)))],
         ScanOptions::default(),
         state.path(),
@@ -418,7 +427,7 @@ async fn queries_work_on_a_real_openobserve() {
         start: now - 60 * MINUTE,
         end: now,
     };
-    let mut alerts = IpsAlert.detect(&client, range).await.unwrap();
+    let mut alerts = IpsAlert::new(client.clone()).detect(range).await.unwrap();
     alerts.sort_by(|a, b| a.key.cmp(&b.key));
     let summary: Vec<(&str, &[String])> = alerts
         .iter()
@@ -446,8 +455,8 @@ async fn queries_work_on_a_real_openobserve() {
         ]
     );
 
-    let bypass = PiholeBypass::new(vec!["192.168.1.2".parse().unwrap()]);
-    let mut cases = bypass.detect(&client, range).await.unwrap();
+    let bypass = PiholeBypass::new(client, vec!["192.168.1.2".parse().unwrap()]);
+    let mut cases = bypass.detect(range).await.unwrap();
     let no_src_ip = cases.pop().unwrap();
     assert_eq!(no_src_ip.key, "192.168.1.43");
     assert_eq!(no_src_ip.lines.len(), 1);

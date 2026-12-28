@@ -1,0 +1,105 @@
+//! What the basic checks need to know from a log store.
+
+use std::{fmt, net::IpAddr};
+
+use sentry_core::TimeRange;
+
+use crate::{Found, ModuleFuture, ReviewLogs};
+
+/// Finds activity for the checks that do not need a rule. They also use
+/// [`ReviewLogs::lookups_near`].
+///
+/// As there, the text in the answers is untrusted, and only checked values go
+/// the other way.
+pub trait CheckLogs: ReviewLogs {
+    /// The alerts of the intrusion detection system, with the newest first.
+    fn alerts(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Found<IntrusionAlert>>;
+
+    /// The latest address that a device had in `range`.
+    fn address_of<'a>(&'a self, mac: &'a Mac, range: TimeRange)
+    -> ModuleFuture<'a, Option<IpAddr>>;
+
+    /// The home devices that sent DNS or DNS over TLS straight to the internet,
+    /// with the latest first. Those in `allowed` are left out.
+    fn dns_senders<'a>(
+        &'a self,
+        allowed: &'a [IpAddr],
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'a, Found<DnsSender>>;
+
+    /// The log lines about the DNS that a device sent straight to the internet,
+    /// with the newest first.
+    fn sent_dns(
+        &self,
+        device: IpAddr,
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'_, Vec<String>>;
+}
+
+/// An alert from an intrusion detection system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IntrusionAlert {
+    pub time: i64,
+    /// As it is in the log.
+    pub message: String,
+    /// The id of what it detected.
+    pub signature: Option<String>,
+    /// The addresses that it names, with the source before the destination.
+    pub addresses: Vec<IpAddr>,
+    /// The device, for an alert that only has its MAC address.
+    pub mac: Option<Mac>,
+    /// Whether the message can be read in more than one way, so that the
+    /// signature or the device could be wrong or missing.
+    pub ambiguous: bool,
+}
+
+/// A device that sent DNS straight to the internet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsSender {
+    pub device: IpAddr,
+    pub last_seen: i64,
+}
+
+/// A MAC address in lower case, such as `02:00:5e:00:53:01`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mac(String);
+
+impl Mac {
+    pub fn parse(text: &str) -> Option<Self> {
+        let parts: Vec<&str> = text.split(':').collect();
+        let valid = parts.len() == 6
+            && parts
+                .iter()
+                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()));
+        valid.then(|| Self(text.to_ascii_lowercase()))
+    }
+}
+
+impl fmt::Display for Mac {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_accepts_real_mac_addresses() {
+        assert_eq!(
+            Mac::parse("02:00:5E:00:53:01"),
+            Some(Mac("02:00:5e:00:53:01".into()))
+        );
+        for text in [
+            "",
+            "02:00:5e:00:53",
+            "02:00:5e:00:53:0'",
+            "02:00:5e:00:53:001",
+        ] {
+            assert_eq!(Mac::parse(text), None, "{text}");
+        }
+    }
+}

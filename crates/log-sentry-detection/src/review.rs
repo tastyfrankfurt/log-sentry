@@ -14,7 +14,7 @@ use crate::ModuleFuture;
 pub trait ReviewLogs: Debug + Send + Sync {
     /// What the rules matched, one row for each rule, device and target, with
     /// the most serious first. There are none if no rule has ever matched.
-    fn matches(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, RuleMatches>;
+    fn matches(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Found<RuleMatch>>;
 
     /// The tests of the rules by `sentry-cli replay` that ran in `range`.
     fn rule_tests(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Vec<RuleTest>>;
@@ -100,9 +100,10 @@ impl Domain {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RuleMatches {
-    pub rows: Vec<RuleMatch>,
+/// The rows that a search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found<T> {
+    pub rows: Vec<T>,
     /// Whether there were more than the limit allowed.
     pub truncated: bool,
 }

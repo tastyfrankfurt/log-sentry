@@ -1,4 +1,4 @@
-//! The review with a log store that has nothing to do with OpenObserve.
+//! The review and the checks with a log store that has nothing to do with OpenObserve.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
@@ -8,14 +8,11 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Allowed, Blocked, Contact, ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleMatches,
-    RuleTest, Target,
-};
-use log_sentry_openobserve::{
-    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
+    Allowed, Blocked, CheckLogs, Contact, DnsSender, Found, IntrusionAlert, Mac, ModuleFuture,
+    NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };
 use sentry_core::{Case, TimeRange};
-use sentry_detect::{Detector, SigmaMatch};
+use sentry_detect::{Detector, IpsAlert, PiholeBypass, SigmaMatch};
 
 const MINUTE: i64 = 60_000_000;
 const TIME: i64 = 1000 * MINUTE;
@@ -24,6 +21,8 @@ const RANGE: TimeRange = TimeRange {
     end: TIME + 60 * MINUTE,
 };
 const HOME: &str = "192.168.1.20";
+const OTHER: &str = "192.168.1.30";
+const MAC: &str = "02:00:5E:00:53:01";
 const ATTACKER: &str = "203.0.113.9";
 
 /// Holds one match, and knows a little about every address.
@@ -36,7 +35,7 @@ struct Memory {
 }
 
 impl ReviewLogs for Memory {
-    fn matches(&self, _: TimeRange, _: usize) -> ModuleFuture<'_, RuleMatches> {
+    fn matches(&self, _: TimeRange, _: usize) -> ModuleFuture<'_, Found<RuleMatch>> {
         let row = RuleMatch {
             rule_id: "r1".into(),
             device: self.device.map(Into::into),
@@ -52,7 +51,7 @@ impl ReviewLogs for Memory {
             last_seen: TIME,
         };
         Box::pin(async move {
-            Ok(RuleMatches {
+            Ok(Found {
                 rows: vec![row],
                 truncated: false,
             })
@@ -122,17 +121,65 @@ impl ReviewLogs for Memory {
     }
 }
 
-/// The other detectors still need this. Nothing listens there.
-fn unused() -> OpenObserveClient {
-    let config = OpenObserveConfig {
-        url: "http://127.0.0.1:9".into(),
-        org: "default".into(),
-        credentials: Credentials {
-            user: "user".into(),
-            password: "password".into(),
-        },
-    };
-    OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap()
+impl CheckLogs for Memory {
+    fn alerts(&self, _: TimeRange, _: usize) -> ModuleFuture<'_, Found<IntrusionAlert>> {
+        let alert = |message: &str, ambiguous| IntrusionAlert {
+            time: TIME,
+            message: message.into(),
+            signature: Some("7".into()),
+            addresses: vec![ATTACKER.parse().unwrap()],
+            mac: Mac::parse(MAC),
+            ambiguous,
+        };
+        let home = IntrusionAlert {
+            addresses: vec![ATTACKER.parse().unwrap(), HOME.parse().unwrap()],
+            ..alert("names both", false)
+        };
+        let rows = vec![
+            home,
+            alert("has a MAC", false),
+            alert("is a repeat", false),
+            alert("is unclear", true),
+        ];
+        Box::pin(async move {
+            Ok(Found {
+                rows,
+                truncated: false,
+            })
+        })
+    }
+
+    fn address_of<'a>(&'a self, mac: &'a Mac, _: TimeRange) -> ModuleFuture<'a, Option<IpAddr>> {
+        assert_eq!(mac.to_string(), MAC.to_lowercase());
+        Box::pin(async { Ok(OTHER.parse().ok()) })
+    }
+
+    fn dns_senders<'a>(
+        &'a self,
+        allowed: &'a [IpAddr],
+        _: TimeRange,
+        _: usize,
+    ) -> ModuleFuture<'a, Found<DnsSender>> {
+        let rows = [HOME, OTHER]
+            .iter()
+            .map(|address| address.parse().unwrap())
+            .filter(|address| !allowed.contains(address))
+            .map(|device| DnsSender {
+                device,
+                last_seen: TIME,
+            })
+            .collect();
+        Box::pin(async {
+            Ok(Found {
+                rows,
+                truncated: false,
+            })
+        })
+    }
+
+    fn sent_dns(&self, device: IpAddr, _: TimeRange, _: usize) -> ModuleFuture<'_, Vec<String>> {
+        Box::pin(async move { Ok(vec![format!("{device} sent\nDNS")]) })
+    }
 }
 
 /// The finished case, and the addresses whose activity was asked for.
@@ -143,9 +190,8 @@ async fn review(device: Option<&'static str>, target: &'static str) -> (Case, Ve
         target,
         sources: Arc::clone(&sources),
     });
-    let client = unused();
-    let mut case = review.detect(&client, RANGE).await.unwrap().remove(0);
-    review.enrich(&client, &mut case).await.unwrap();
+    let mut case = review.detect(RANGE).await.unwrap().remove(0);
+    review.enrich(&mut case).await.unwrap();
     let sources = sources.lock().unwrap().clone();
     (case, sources)
 }
@@ -177,4 +223,40 @@ async fn only_an_internet_address_can_be_the_attacker() {
     assert_eq!(sources, [HOME.parse::<IpAddr>().unwrap(); 3]);
     let last = case.lines.last().unwrap();
     assert!(last.contains("domain=a.example"), "{last}");
+}
+
+#[tokio::test]
+async fn the_checks_only_need_the_module() {
+    let memory = || Memory {
+        device: None,
+        target: ATTACKER,
+        sources: Arc::default(),
+    };
+    let cases = IpsAlert::new(memory()).detect(RANGE).await.unwrap();
+    let found: Vec<_> = cases
+        .iter()
+        .map(|case| (case.key.as_str(), case.device.unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("7 192.168.1.20", HOME.to_owned()),
+            ("7 02:00:5e:00:53:01", OTHER.to_owned()),
+            ("7 02:00:5e:00:53:01 is unclear", OTHER.to_owned()),
+        ]
+    );
+    assert_eq!(
+        cases[1].lines,
+        [
+            "has a MAC",
+            "T dns client=192.168.1.30 type=A domain=a.example queries=1"
+        ]
+    );
+
+    let allowed = vec![HOME.parse().unwrap()];
+    let bypass = PiholeBypass::new(memory(), allowed);
+    let cases = bypass.detect(RANGE).await.unwrap();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0].key, OTHER);
+    assert_eq!(cases[0].lines, ["192.168.1.30 sent\\nDNS"]);
 }

@@ -44,21 +44,24 @@ fn hits(rows: Value) -> ResponseTemplate {
 }
 
 /// Turns each row into a case.
-struct RowDetector(&'static str);
+struct RowDetector {
+    name: &'static str,
+    logs: OpenObserveClient,
+}
 
 impl Detector for RowDetector {
     fn name(&self) -> &'static str {
-        self.0
+        self.name
     }
 
-    fn detect<'a>(&'a self, client: &'a OpenObserveClient, range: TimeRange) -> DetectorFuture<'a> {
+    fn detect(&self, range: TimeRange) -> DetectorFuture<'_> {
         Box::pin(async move {
-            let result = client.search(self.0, range, 10).await?;
+            let result = self.logs.search(self.name, range, 10).await?;
             Ok(result
                 .rows
                 .iter()
                 .map(|row| Case {
-                    detector: self.0,
+                    detector: self.name,
                     key: row["key"].as_str().unwrap().to_owned(),
                     device: None,
                     last_seen: row["time"].as_i64().unwrap(),
@@ -73,9 +76,12 @@ impl Detector for RowDetector {
 fn scanner(url: &str, dir: &Path, names: &[&'static str]) -> Scanner {
     let detectors = names
         .iter()
-        .map(|name| Box::new(RowDetector(name)) as Box<dyn Detector>)
+        .map(|name| {
+            let logs = client(url);
+            Box::new(RowDetector { name, logs }) as Box<dyn Detector>
+        })
         .collect();
-    Scanner::new(client(url), detectors, ScanOptions::default(), dir)
+    Scanner::new(detectors, ScanOptions::default(), dir)
 }
 
 /// The time range of each search the server received, in minutes before `NOW`.
