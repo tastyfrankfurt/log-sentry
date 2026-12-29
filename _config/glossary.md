@@ -5,7 +5,7 @@
 | Term | Meaning |
 |---|---|
 | Case | What the model triages at one time: one finding and its log lines |
-| Check, detector | Code that finds cases: `ips_alert`, `sigma_match`, `pihole_bypass` |
+| Check, detector | Code that finds cases: `ips_alert`, `sigma_match`, `pihole_bypass`, `failed_lookups` |
 | Triage | The model's assessment of a case |
 | Verdict | `benign`, `suspicious`, `malicious` or `insufficient_evidence` |
 | `manual_review` | A status, not a verdict: the model gave no valid answer |

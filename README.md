@@ -43,6 +43,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 | Check | What it finds |
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
+| `failed_lookups` | Devices with more than 200 lookups of names that don't exist in 15 minutes, which is the limit in Microsoft Sentinel's rule for the same. Malware does this if it makes up names until it finds its owner's server. Only lookups through Pi-hole count. |
 | `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. |
 | `pihole_bypass` | Devices that don't use Pi-hole: they send DNS to the internet on port 53 or 853, or [ask Unbound directly](#devices-that-ask-unbound-directly). For the internet, it only sees traffic that a UniFi firewall rule logs. |
 
@@ -332,6 +333,7 @@ The `context` folder holds rules and facts about your network. The model gets on
 |---|---|
 | `context/*.md` | Every case |
 | `context/ips_alert/*.md` | Alerts from the intrusion detection system |
+| `context/failed_lookups/*.md` | Devices with many failed lookups. There are no rules for these yet |
 | `context/sigma_match/*.md` | Matches of Sigma rules |
 | `context/pihole_bypass/*.md` | Devices that bypass the DNS filter |
 | `context/devices/192.168.1.5.md` | Cases about the device with that address |

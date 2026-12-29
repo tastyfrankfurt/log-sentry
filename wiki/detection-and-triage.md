@@ -16,7 +16,7 @@ sequenceDiagram
 
     R->>S: scan
     S->>F: read progress
-    loop each of the three detectors
+    loop each of the four detectors
         S->>O: search the time since its last scan
         O-->>S: rows
         S->>S: build cases, drop repeats
@@ -43,7 +43,7 @@ sequenceDiagram
 
 **One detector can fail alone.** The others carry on, and the failed one searches the same time again in the next scan.
 
-## The three detectors
+## The four detectors
 
 ```mermaid
 flowchart TB
@@ -57,6 +57,10 @@ flowchart TB
         b4["Lookups in unbound"] --> b5["Leave out the<br/>allowed resolvers"]
         b5 --> b6["Mark the names that<br/>Pi-hole blocks"]
     end
+    subgraph failed["failed_lookups"]
+        f1["Names in pihole<br/>that do not exist"] --> f2["Count the lookups<br/>of each device"]
+        f2 --> f3["Over 200 in<br/>15 minutes"]
+    end
     subgraph sigma["sigma_match"]
         s1["Matches in sigma_alerts"] --> s2["Leave out matches<br/>that a replay caused"]
         s2 --> s3["Group by rule, device<br/>and target"]
@@ -65,12 +69,13 @@ flowchart TB
     i3 --> case["Case<br/>at most 50 log lines go to the model"]
     b3 --> case
     b6 --> case
+    f3 --> case
     s4 --> case
 ```
 
 | Detector | How far behind it runs | Reason |
 |---|---|---|
-| `pihole_bypass` | 2 minutes | Logs need time to arrive |
+| `pihole_bypass`, `failed_lookups` | 2 minutes | Logs need time to arrive |
 | `ips_alert` | 12 minutes | The DNS lookups after the alert have to exist |
 | `sigma_match` | 32 minutes, once an hour | OpenObserve stores a match some time after it happened |
 

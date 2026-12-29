@@ -1,8 +1,9 @@
 //! What the basic checks need to know from a log store.
 
-use std::{fmt, net::IpAddr};
+use std::{fmt, net::IpAddr, time::Duration};
 
 use sentry_core::TimeRange;
+use serde::Deserialize;
 
 use crate::{Found, ModuleFuture, ReviewLogs};
 
@@ -48,6 +49,18 @@ pub trait CheckLogs: ReviewLogs {
         range: TimeRange,
         limit: usize,
     ) -> ModuleFuture<'a, Found<DirectLookup>>;
+
+    /// The home devices that looked up a name that does not exist more than
+    /// `more_than` times within one `period`, with the latest first. The periods
+    /// follow each other, so one that starts before `range` is not complete.
+    /// Each device is only in here once.
+    fn failed_lookups(
+        &self,
+        range: TimeRange,
+        period: Duration,
+        more_than: u32,
+        limit: usize,
+    ) -> ModuleFuture<'_, Found<FailedLookups>>;
 }
 
 /// An alert from an intrusion detection system.
@@ -87,6 +100,27 @@ pub struct DirectLookup {
     /// Whether the DNS filter blocked this name for any device, in `range` or
     /// up to a day before it.
     pub blocked: bool,
+}
+
+/// A device that looked up many names that do not exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLookups {
+    pub device: IpAddr,
+    /// How many lookups failed in the latest period that went over the limit.
+    pub times: u64,
+    /// How many different names those were for.
+    pub names: u64,
+    pub last_seen: i64,
+    /// Some of the names, with the most frequent first.
+    pub examples: Vec<FailedName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FailedName {
+    /// As it is in the log.
+    pub domain: String,
+    pub qtype: String,
+    pub queries: u64,
 }
 
 /// A MAC address in lower case, such as `02:00:5e:00:53:01`.
