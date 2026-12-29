@@ -87,7 +87,7 @@ services:
       LOG_SENTRY_SENTINEL_RULES: ${LOG_SENTRY_SENTINEL_RULES:-true}
       LOG_SENTRY_SPAMHAUS_DROP: ${LOG_SENTRY_SPAMHAUS_DROP:-true}
       # Can be empty, for none of these lists.
-      LOG_SENTRY_LISTS: ${LOG_SENTRY_LISTS-dshield,cins,emerging-threats,firehol,hagezi}
+      LOG_SENTRY_LISTS: ${LOG_SENTRY_LISTS-dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses}
       # With logs of Unbound, the rules also look at lookups that skip Pi-hole.
       LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
       OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}

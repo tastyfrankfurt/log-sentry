@@ -211,18 +211,23 @@ impl KnownBad {
                     lists.iter().filter_map(find).collect()
                 });
             }
-            let listed = |address: Option<IpAddr>| {
+            let listed = |address: Option<IpAddr>, outgoing: bool| {
                 let address = address?;
-                let found = known.get(&address).filter(|found| !found.is_empty())?;
-                Some((address, found))
+                let mut found = known.get(&address)?.clone();
+                found.retain(|(list, _)| {
+                    list.port
+                        .is_none_or(|port| outgoing && row.dst_port == Some(port.into()))
+                });
+                (!found.is_empty()).then_some((address, found))
             };
             let blocked = row.action == "denied";
-            let (device, (address, found), outgoing) = match (listed(target), listed(source)) {
-                (Some(listed), _) => (source, listed, true),
-                // The internet always knocks. It only matters if it got in.
-                (None, Some(listed)) if !blocked => (target, listed, false),
-                _ => continue,
-            };
+            let (device, (address, found), outgoing) =
+                match (listed(target, true), listed(source, false)) {
+                    (Some(listed), _) => (source, listed, true),
+                    // The internet always knocks. It only matters if it got in.
+                    (None, Some(listed)) if !blocked => (target, listed, false),
+                    _ => continue,
+                };
             tally.extend(found.iter().map(|(list, _)| (list.id, blocked)));
             let port = row
                 .dst_port
@@ -243,7 +248,7 @@ impl KnownBad {
                 "action": row.action,
                 "dst_port": row.dst_port,
             });
-            matches.extend(describe(found, &detail, blocked, range.end, fields));
+            matches.extend(describe(&found, &detail, blocked, range.end, fields));
         }
         let stored = self.store(matches).await?;
         state.add(&tally);
@@ -301,8 +306,14 @@ impl KnownBad {
 
     async fn store(&self, mut matches: Vec<Match>) -> Result<usize, ModuleError> {
         // The most serious come first.
-        matches
-            .sort_by_key(|row| row.get("rule_level") != Some(&Value::from(Level::High.as_str())));
+        let levels = [Level::High, Level::Medium].map(|level| Value::from(level.as_str()));
+        matches.sort_by_key(|row| {
+            let level = row.get("rule_level");
+            levels
+                .iter()
+                .position(|known| Some(known) == level)
+                .unwrap_or(levels.len())
+        });
         if matches.len() > MAX_MATCHES {
             warn!(
                 MAX_MATCHES,
@@ -354,7 +365,11 @@ fn describe(
     let details = Details {
         id: list.rule_id.into(),
         title: format!("{kind} on the {}", list.title),
-        level: if blocked { Level::Medium } else { list.level },
+        level: if blocked {
+            list.level.min(Level::Medium)
+        } else {
+            list.level
+        },
         author: list.author.into(),
         about: list.about.into(),
         url: list.home_page.into(),

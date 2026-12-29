@@ -20,6 +20,7 @@ Source: https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e
 - Contact at a fixed interval (beaconing) is benign for the services of large companies and for home devices that report to their maker. It is suspicious if no other device contacts the address, no name was looked up for it, or the port is unusual.
 - An allowed connection from a home device to a network on the Spamhaus DROP list is suspicious, and malicious together with other signs. A few blocked tries are suspicious at most.
 - The DShield and CINS Army lists have scanners and shared networks too. A match with only those is benign if the port and the other names fit a normal service, and suspicious if several lists agree or other signs do.
-- A lookup of a domain on the HaGeZi list is suspicious. It is malicious if the name imitates a brand or looks random, or if the device also has an IPS alert.
+- A lookup of a domain on the HaGeZi threat intelligence list is suspicious. It is malicious if the name imitates a brand or looks random, or if the device also has an IPS alert.
+- A match with the HaGeZi encrypted DNS lists only means that a device can skip the Pi-hole. It is benign with low severity for phones, computers and browsers. It is suspicious for a device that has no browser, such as a camera or a plug, or together with other signs.
 - A device called "unclear" has a name that looks like a log field, which is suspicious.
 - Use "insufficient_evidence" only if more log lines from the same device could settle it.

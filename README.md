@@ -74,7 +74,7 @@ This needs Unbound's own log of lookups in a stream called `unbound`, which its 
 
 - **List Pi-hole's address:** Unbound sees every lookup that goes through Pi-hole as one from Pi-hole. If its address, as Unbound logs it, is not in `LOG_SENTRY_ALLOWED_RESOLVERS`, all of them are reported. With Docker, that address can be the one of a Docker network.
 - **Rules and lists too:** the DNS rules and the lists of known bad domains also check these lookups if the `rules` service has `LOG_SENTRY_ALLOWED_RESOLVERS`. It looks for the stream when it starts, so restart it after you add Unbound, and run `rules update`.
-- **Not seen:** a device that finds an address without your resolvers, such as with DNS over HTTPS, or that already knows it.
+- **Not seen:** a device that finds an address without your resolvers, such as with DNS over HTTPS, or that already knows it. The [lists of encrypted DNS servers](#lists-of-known-bad-addresses-and-domains) show some of the first kind.
 - **Other checks only read Pi-hole:** the lookups that `ips_alert` and `sigma_match` add to a case leave out those sent straight to Unbound.
 
 ## Sigma rules
@@ -148,8 +148,11 @@ The `rules` service downloads these lists once a day and compares them with your
 | `emerging-threats` | [Block list](https://rules.emergingthreats.net/) by Proofpoint Emerging Threats: a bundle that includes Spamhaus and DShield | Firewall logs | High |
 | `firehol` | [Level 1](https://iplists.firehol.org/?ipset=firehol_level1) by FireHOL: a bundle that includes Spamhaus and DShield | Firewall logs | High |
 | `hagezi` | [Threat intelligence feeds, medium](https://github.com/hagezi/dns-blocklists) by HaGeZi: domains for malware, scams and phishing | Pi-hole logs, and lookups that skip it | Medium |
+| `hagezi-dns` | [Encrypted DNS servers](https://github.com/hagezi/dns-blocklists#bypass) by HaGeZi: names of servers for DNS over HTTPS and similar, which let a device skip Pi-hole | Pi-hole logs, and lookups that skip it | Low |
+| `hagezi-dns-addresses` | The addresses of such servers, also by HaGeZi | Firewall logs, port 443 only | Low |
 
-- **Reported:** connections with a listed address that the firewall allowed, in either direction, and lookups of a listed domain or a name under it. A device that tried to reach a listed address and was blocked is always medium.
+- **Reported:** connections with a listed address that the firewall allowed, in either direction, and lookups of a listed domain or a name under it. A device that tried to reach a listed address and was blocked is medium, or low for the lists of encrypted DNS servers.
+- **Encrypted DNS is often normal:** browsers and phones use these servers by themselves, so a match does not mean that something is wrong. It shows which device can get around Pi-hole. A server that is on neither list is not seen. To stop these lookups, add the first list to Pi-hole.
 - **Left out:** blocked attempts from the internet, because those happen all the time.
 - **One match for each connection**, even if several lists agree. It is named after the first list in the table, and the field `lists` in `sigma_alerts` has all of them.
 - **What the firewall has to log:** log-sentry only sees connections that a UniFi rule logs. To find a device that reaches a listed address, turn on logging for the rule that allows its internet traffic. Do the same for incoming traffic that you allow, such as port forwards. Domains need no firewall logging.
@@ -448,7 +451,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
-| `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi` |
+| `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses` |
 | `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
 | `LOG_SENTRY_REPLAY_BLOCKED_ADDRESS` | none |
 | `LOG_SENTRY_REPLAY_OUTSIDE_DNS` | `false` |
