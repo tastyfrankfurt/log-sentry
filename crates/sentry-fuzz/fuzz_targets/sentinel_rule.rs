@@ -5,6 +5,8 @@
 //! underscores.
 #![no_main]
 
+use std::net::IpAddr;
+
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use log_sentry_detection::{RuleFile, convert_sentinel};
@@ -15,13 +17,13 @@ use serde_json::json;
 /// Every word that log-sentry writes itself.
 const WORDS: &str = "select from where group by order as and or not in is null like between \
     case when then else end cast try_cast coalesce split_part substr bigint varchar double true \
-    false over partition asc desc lead first_value array_agg array_length re_match distinct count sum min \
+    false over partition asc desc lead first_value array_agg join left semi anti on one other asked failed union all unnest strpos array_length re_match distinct count sum min \
     max avg now to_unixtime _timestamp log_type message src_ip dst_ip dst_port action device target detail \
-    matches seen last_seen first_seen rule_id rule_title rule_level rule_author rule_about \
+    matches seen last_seen first_seen client domain qtype rcode rtrim log_type rule_id rule_title rule_level rule_author rule_about \
     rule_url source_stream e";
 
 /// Pieces of a query. Random text would hardly ever be one.
-const PIECES: [&str; 62] = [
+const PIECES: [&str; 85] = [
     "let a = 5;",
     "let b = dynamic(['x', \"y\"]);",
     "_Im_NetworkSession",
@@ -84,6 +86,29 @@ const PIECES: [&str; 62] = [
     "DstPortNumber",
     "TimeGenerated",
     "SrcBytes",
+    "_Im_Dns",
+    "(responsecodename='NXDOMAIN')",
+    "(domain_has_any=dynamic(['x.y']))",
+    "join kind=inner (_Im_NetworkSession",
+    "join kind=inner (_Im_Dns",
+    ") on SrcIpAddr",
+    "mv-expand",
+    "project-away",
+    "split(",
+    "'.')[1]",
+    "indexof(",
+    "substring(",
+    "iff(",
+    "toint(",
+    "isnotempty(",
+    "makeset(",
+    "SrcIpAddr1",
+    "DnsQuery",
+    "EventResultDetails",
+    "Dvc",
+    "has_any ('x')",
+    "10min",
+    "-1",
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -94,6 +119,10 @@ struct Input {
     path: String,
     /// Starts with a query that works, so that later stages are reached.
     works: bool,
+    /// The same with a query about DNS.
+    dns: bool,
+    /// Whether there are logs of Unbound.
+    unbound: bool,
     pieces: Vec<Piece>,
 }
 
@@ -109,7 +138,11 @@ impl Input {
     fn query(&self) -> String {
         let mut query = String::new();
         if self.works {
-            query.push_str("_Im_NetworkSession | ");
+            query.push_str(if self.dns {
+                "_Im_Dns | "
+            } else {
+                "_Im_NetworkSession | "
+            });
         }
         for piece in &self.pieces {
             match piece {
@@ -143,7 +176,12 @@ fuzz_target!(|input: Input| {
         })
         .to_string(),
     };
-    let converter = SqlConverter::new().expect("the field names are valid");
+    let mut converter = SqlConverter::new().expect("the field names are valid");
+    if input.unbound {
+        converter = converter
+            .with_unbound(&[IpAddr::from([192, 0, 2, 1])])
+            .with_unbound_answers();
+    }
     let (rules, _) = convert_sentinel(&input.commit, &[file], &converter);
     for rule in rules {
         assert!(rule.search.len() < 2_000_000, "a huge search");

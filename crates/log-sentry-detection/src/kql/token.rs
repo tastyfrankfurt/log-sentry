@@ -66,7 +66,7 @@ fn number(word: &str) -> Option<Token> {
     let (count, unit) = word.split_at(word.find(|c: char| !c.is_ascii_digit())?);
     let unit = match unit {
         "s" => SECOND,
-        "m" => 60 * SECOND,
+        "m" | "min" => 60 * SECOND,
         "h" => 60 * 60 * SECOND,
         "d" => 24 * 60 * 60 * SECOND,
         _ => return None,

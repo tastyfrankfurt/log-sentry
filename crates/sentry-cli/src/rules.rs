@@ -48,7 +48,7 @@ pub struct RulesArgs {
     /// Where to download the Sigma rules, as a .tar.gz made by Git
     #[arg(long, env = "LOG_SENTRY_RULES_SOURCE", default_value = DEFAULT_SOURCE)]
     source: String,
-    /// Use Microsoft Sentinel's rules for network connections too
+    /// Use Microsoft Sentinel's rules for network connections and DNS too
     #[arg(
         long,
         env = "LOG_SENTRY_SENTINEL_RULES",

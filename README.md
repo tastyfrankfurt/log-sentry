@@ -72,6 +72,7 @@ This needs Unbound's own log of lookups in a stream called `unbound`, which its 
 | `log_type` | `query` for a lookup |
 | `client` | The address that asked |
 | `domain`, `qtype` | The name and the type of record |
+| `rcode` | Optional, in rows with the `log_type` `reply`: how Unbound answered, such as `SERVFAIL`. Its setting `log-replies: yes` turns these lines on. Only [Microsoft's rules for DNS](#microsoft-sentinels-rules) use it. |
 
 - **List Pi-hole's address:** Unbound sees every lookup that goes through Pi-hole as one from Pi-hole. If its address, as Unbound logs it, is not in `LOG_SENTRY_ALLOWED_RESOLVERS`, all of them are reported. With Docker, that address can be the one of a Docker network.
 - **Rules and lists too:** the DNS rules and the lists of known bad domains also check these lookups if the `rules` service has `LOG_SENTRY_ALLOWED_RESOLVERS`. It looks for the stream when it starts, so restart it after you add Unbound, and run `rules update`.
@@ -121,7 +122,7 @@ The Sigma rules keep their own licence, the [Detection Rule License](https://git
 
 ### Microsoft Sentinel's rules
 
-log-sentry also downloads Microsoft's rules for network connections, [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials), which are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules could be used:
+log-sentry also downloads two of Microsoft's sets of rules: [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials) for network connections and [DNS Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/DNS%20Essentials) for lookups. They are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules for connections and three of the nine for DNS could be used:
 
 | Rule | What it finds |
 |---|---|
@@ -130,10 +131,17 @@ log-sentry also downloads Microsoft's rules for network connections, [Network Se
 | Network port sweep | An internet address that tries one port on more than 20 of your addresses |
 | Remote Desktop brute force | An internet address that is blocked on port 3389 at least 25 times in 5 minutes |
 | Excessive failed connections | More than 5000 blocked connections from one address in 5 minutes |
+| Excessive NXDOMAIN DNS queries | A device with more than 200 lookups of names that don't exist in 15 minutes. `failed_lookups` checks the same every 5 minutes, so both can report it. |
+| DNS queries with errors from different clients | Two or more devices whose lookup of the same name failed within 10 minutes, as infected devices with the same malware do. Two phones with the same app can do this too. |
+| Ngrok reverse proxy | A device that looked up a name of Ngrok, a service that makes a device at home reachable from the internet |
 
 - **OpenObserve runs them once an hour**, each time on the hour before.
 - **Slow beacons:** Microsoft's beaconing rule needs more than 15 connections in an hour, and misses devices that make other connections in between. So log-sentry also installs a changed version, "counted per day". It runs once a day, at midnight UTC, and looks at the time between connections with the same address and port. That finds connections up to about 90 minutes apart. Neither version finds malware that varies its timing.
-- **They only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
+- **The rules for connections only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
+- **Who asked for a failed name:** Pi-hole's line about it doesn't say. So a lookup counts as failed if the same name failed at about the same time, from 5 seconds before the lookup to 10 seconds after it.
+- **Other errors need Unbound:** Pi-hole logs the errors `SERVFAIL` and `REFUSED` without the name. The rule about different clients sees them only if Unbound [logs its answers](#devices-that-ask-unbound-directly).
+- **The rule about different clients may be held back.** Like any medium rule, it is not installed if it matches more than 5 devices in your last 7 days of logs. `rules update` then says so.
+- **DNS rules that are skipped:** four compare with what is normal, using a function that OpenObserve doesn't have, and two need 10 days of logs at once.
 - **If the download fails**, the installed ones stay.
 - **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
 
