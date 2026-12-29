@@ -97,6 +97,14 @@ fn about(detector: &str) -> &'static str {
              queries (port 53) or DNS over TLS (port 853) that the device sent straight to the \
              internet."
         }
+        "failed_lookups" => {
+            "A device looked up many names that do not exist. The first log line says how often, \
+             and the others show some of the names. Malware can do this if it makes up names \
+             until one exists. Then most names are different and look random, often under a few \
+             top level domains. Names of the home network, names that end in .arpa, blocked \
+             services and one name again and again usually come from a wrong setting or an app \
+             that keeps trying, which is benign."
+        }
         "sigma_match" => {
             "A published Sigma rule matched something that a device did. The first log line \
              describes the rule. The lines that start with \"match\" are what it matched. The \

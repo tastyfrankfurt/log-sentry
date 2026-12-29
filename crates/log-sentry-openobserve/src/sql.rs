@@ -81,6 +81,8 @@ mod tests {
             include_str!("../sql/device_blocked.sql"),
             include_str!("../sql/device_dns.sql"),
             include_str!("../sql/device_firewall.sql"),
+            include_str!("../sql/failed_devices.sql"),
+            include_str!("../sql/failed_names.sql"),
             include_str!("../sql/ips_alerts.sql"),
             include_str!("../sql/sigma_matches.sql"),
             include_str!("../sql/target_dns.sql"),

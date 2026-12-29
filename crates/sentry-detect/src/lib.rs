@@ -4,7 +4,7 @@
 mod detectors;
 mod scanner;
 
-pub use detectors::{IpsAlert, MAX_CASE_LINES, PiholeBypass, SigmaMatch};
+pub use detectors::{IpsAlert, MAX_CASE_LINES, ManyFailedLookups, PiholeBypass, SigmaMatch};
 pub use scanner::{
     Detector, DetectorFuture, Failure, LinesFuture, Scan, ScanOptions, Scanner, WidenFuture,
 };

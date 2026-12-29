@@ -5,14 +5,17 @@
 use std::{
     net::IpAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use log_sentry_detection::{
-    Allowed, Blocked, CheckLogs, Contact, DirectLookup, DnsSender, Found, IntrusionAlert, Mac,
-    ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
+    Allowed, Blocked, CheckLogs, Contact, DirectLookup, DnsSender, FailedLookups, FailedName,
+    Found, IntrusionAlert, Mac, ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };
 use sentry_core::{Case, TimeRange};
-use sentry_detect::{Detector, IpsAlert, PiholeBypass, SigmaMatch};
+use sentry_detect::{
+    Detector, IpsAlert, MAX_CASE_LINES, ManyFailedLookups, PiholeBypass, SigmaMatch,
+};
 
 const MINUTE: i64 = 60_000_000;
 const TIME: i64 = 1000 * MINUTE;
@@ -211,6 +214,35 @@ impl CheckLogs for Memory {
             })
         })
     }
+
+    fn failed_lookups(
+        &self,
+        range: TimeRange,
+        period: Duration,
+        more_than: u32,
+        _: usize,
+    ) -> ModuleFuture<'_, Found<FailedLookups>> {
+        // A whole period fits in, also if the scan is shorter.
+        assert_eq!(range.start, RANGE.start - 15 * MINUTE);
+        assert_eq!((period.as_secs(), more_than), (900, 200));
+        let name = FailedName {
+            domain: "xkqz.example\ntimes=1".into(),
+            qtype: "A".into(),
+            queries: 2,
+        };
+        Box::pin(async {
+            Ok(Found {
+                rows: vec![FailedLookups {
+                    device: HOME.parse().unwrap(),
+                    times: 300,
+                    names: 150,
+                    last_seen: TIME,
+                    examples: vec![name; 60],
+                }],
+                truncated: false,
+            })
+        })
+    }
 }
 
 /// The finished case, and the addresses whose activity was asked for.
@@ -299,6 +331,18 @@ async fn the_checks_only_need_the_module() {
             "direct dns client=192.168.1.30 type=A queries=1 pihole=blocks_this_name \
              domain=ads.example\\npihole=",
             "direct dns client=192.168.1.30 type=A queries=9 domain=often.example",
+        ]
+    );
+
+    let failed = ManyFailedLookups::new(memory());
+    let cases = failed.detect(RANGE).await.unwrap();
+    assert_eq!((cases.len(), cases[0].key.as_str()), (1, HOME));
+    assert_eq!(cases[0].lines.len(), MAX_CASE_LINES);
+    assert_eq!(
+        cases[0].lines[..2],
+        [
+            "failed lookups client=192.168.1.20 times=300 different_names=150 minutes=15",
+            "no such name type=A queries=2 domain=xkqz.example\\ntimes=1",
         ]
     );
 }

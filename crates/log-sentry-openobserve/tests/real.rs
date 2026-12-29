@@ -570,3 +570,84 @@ async fn answers_belong_to_the_devices_that_asked() {
         ]
     );
 }
+
+/// The line about a missing name does not say who asked.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn many_failed_lookups_are_counted_for_each_device() {
+    const FAILS: &str = "192.168.7.10";
+    const PERIOD: i64 = 15 * MINUTE;
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    // The last two periods that are over.
+    let second = (now / PERIOD - 1) * PERIOD;
+    let first = second - PERIOD;
+
+    let mut rows = Vec::new();
+    let mut lookup = |client: &str, name: &str, time: i64, exists: bool| {
+        rows.push(
+            json!({ "_timestamp": time, "action": "query", "client": client,
+            "domain": name, "qtype": "A" }),
+        );
+        let (action, reply) = if exists {
+            ("reply", "192.0.2.1")
+        } else {
+            ("nxdomain", "NXDOMAIN")
+        };
+        rows.push(
+            json!({ "_timestamp": time + 1, "action": action, "domain": name,
+            "reply": reply }),
+        );
+    };
+    for number in 0..5 {
+        lookup(
+            FAILS,
+            &format!("missing-{number}.example"),
+            second + number,
+            false,
+        );
+        lookup(
+            FAILS,
+            &format!("there-{number}.example"),
+            second + number,
+            true,
+        );
+        // Spread over two periods, so never more than 4 in one.
+        let period = if number < 3 { first } else { second };
+        lookup(
+            "192.168.7.11",
+            &format!("slow-{number}.example"),
+            period,
+            false,
+        );
+        // Pi-hole itself.
+        lookup("127.0.0.1", &format!("own-{number}.example"), second, false);
+    }
+    // The same name again, which counts as a lookup and not as a name.
+    lookup(FAILS, "missing-0.example", second + 100, false);
+    logs.write("pihole", &rows).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: first,
+        end: now,
+    };
+    let period = Duration::from_secs(15 * 60);
+    let found = logs.failed_lookups(range, period, 4, 10).await.unwrap();
+    let found: Vec<_> = found
+        .rows
+        .iter()
+        .filter(|row| row.device.to_string().starts_with("192.168.7."))
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].device.to_string(), FAILS);
+    assert_eq!((found[0].times, found[0].names), (6, 5));
+    assert_eq!(found[0].last_seen, second + 100);
+    assert_eq!(found[0].examples.len(), 5);
+    let most = &found[0].examples[0];
+    assert_eq!(
+        (most.domain.as_str(), most.queries),
+        ("missing-0.example", 2)
+    );
+}

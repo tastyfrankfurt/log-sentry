@@ -13,7 +13,9 @@ use log_sentry_openobserve::{
 };
 use sentry_alert::Alert;
 use sentry_core::{Case, DigestStore, Verdict};
-use sentry_detect::{Detector, IpsAlert, PiholeBypass, Scan, ScanOptions, Scanner, SigmaMatch};
+use sentry_detect::{
+    Detector, IpsAlert, ManyFailedLookups, PiholeBypass, Scan, ScanOptions, Scanner, SigmaMatch,
+};
 use sentry_triage::{AnswerMode, ModelClient, Triage, preload, triage};
 use serde_json::{Value, json};
 use tracing::{error, info};
@@ -117,6 +119,7 @@ pub async fn run(
     let detectors: Vec<Box<dyn Detector>> = vec![
         Box::new(IpsAlert::new(logs.clone())),
         Box::new(PiholeBypass::new(logs.clone(), args.allowed_resolvers)),
+        Box::new(ManyFailedLookups::new(logs.clone())),
         Box::new(SigmaMatch::new(logs.clone())),
     ];
     let runner = Runner {

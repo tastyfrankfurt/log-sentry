@@ -15,7 +15,8 @@ use log_sentry_openobserve::{
     Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
 };
 use sentry_detect::{
-    Detector, IpsAlert, MAX_CASE_LINES, PiholeBypass, ScanOptions, Scanner, SigmaMatch,
+    Detector, IpsAlert, MAX_CASE_LINES, ManyFailedLookups, PiholeBypass, ScanOptions, Scanner,
+    SigmaMatch,
 };
 use sentry_fuzz::{Harness, RETRY, Reply, Request, Status, TIMEOUT};
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ use tempfile::TempDir;
 const ALLOWED: &str = "192.0.2.53";
 /// Goes in place of `{{lookups}}`, on one line.
 const DIRECT_LOOKUPS: &str = include_str!("../../log-sentry-openobserve/sql/direct_lookups.sql");
-const QUERIES: [&str; 13] = [
+const QUERIES: [&str; 15] = [
     include_str!("../../log-sentry-openobserve/sql/ips_alerts.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_addresses.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_dns.sql"),
@@ -38,6 +39,8 @@ const QUERIES: [&str; 13] = [
     include_str!("../../log-sentry-openobserve/sql/replay_tests.sql"),
     include_str!("../../log-sentry-openobserve/sql/direct_devices.sql"),
     include_str!("../../log-sentry-openobserve/sql/blocked_names.sql"),
+    include_str!("../../log-sentry-openobserve/sql/failed_devices.sql"),
+    include_str!("../../log-sentry-openobserve/sql/failed_names.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -55,6 +58,7 @@ struct Input {
     seen: Answer<Seen>,
     direct: Answer<Direct>,
     blocked: Answer<Dns>,
+    failed: Answer<Failed>,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -106,6 +110,16 @@ struct Dns {
     qtype: String,
     queries: u64,
     first_seen: String,
+}
+
+/// A device with many failed lookups.
+#[derive(Debug, Arbitrary)]
+struct Failed {
+    device: Field,
+    part: i64,
+    times: u64,
+    names: u64,
+    last_seen: i64,
 }
 
 /// A lookup that skipped Pi-hole.
@@ -260,6 +274,18 @@ impl Row for Dns {
     }
 }
 
+impl Row for Failed {
+    fn json(&self) -> Value {
+        json!({
+            "device": self.device.text(),
+            "part": self.part,
+            "times": self.times,
+            "names": self.names,
+            "last_seen": self.last_seen,
+        })
+    }
+}
+
 impl Row for Direct {
     fn json(&self) -> Value {
         json!({
@@ -374,7 +400,7 @@ fn is_safe(name: &str, value: &str) -> bool {
         .strip_prefix('\'')
         .and_then(|value| value.strip_suffix('\''));
     match name {
-        "alert_time" => value.parse::<i64>().is_ok(),
+        "alert_time" | "length" | "more_than" => value.parse::<i64>().is_ok(),
         "domain" => quoted.is_some_and(|text| {
             text.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
@@ -436,6 +462,7 @@ fuzz_target!(|input: Input| {
             setup.client.clone(),
             vec![ALLOWED.parse().expect("an address")],
         )),
+        Box::new(ManyFailedLookups::new(setup.client.clone())),
         Box::new(SigmaMatch::new(setup.client.clone())),
     ];
     let scanner = Scanner::new(detectors, ScanOptions::default(), setup.state.path());
@@ -458,6 +485,8 @@ fuzz_target!(|input: Input| {
             Some(10) => input.tests.reply(),
             Some(11) => input.direct.reply(),
             Some(12) => input.blocked.reply(),
+            Some(13) => input.failed.reply(),
+            Some(14) => input.dns.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());
