@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use log_sentry_detection::{Activity, Count, Counted, Origin, Rule, Trigger};
 
-use crate::sigma::{LOOKUP_ENDS, Stream};
+use crate::sigma::{ANSWER_END, LOOKUP_ENDS, Stream};
 
 /// Names under `.test` are never on the internet.
 const TEST_NAME: &str = "log-sentry-replay.test";
@@ -20,6 +20,9 @@ const MINUTE: u32 = 60 * 1_000_000;
 pub fn trigger(rule: &Rule) -> Result<Trigger, String> {
     if rule.origin != Origin::Sigma {
         return Err("only the search of a Sigma rule can be read".into());
+    }
+    if rule.search.contains(ANSWER_END) {
+        return Err("needs a DNS server that gives a harmful answer".into());
     }
     let firewall = format!("FROM {} AND ", Stream::Unifi.source());
     let (stream, rest) = LOOKUP_ENDS
@@ -626,6 +629,13 @@ mod tests {
                 .contains("client NOT IN ('127.0.0.1', '::1', '192.168.1.2')")
         );
         assert_eq!(trigger(&both).unwrap(), trigger(&alone).unwrap());
+    }
+
+    #[test]
+    fn does_not_test_a_rule_about_answers() {
+        let text = "    a:\n        record_type: TXT\n        answer|contains: x\n    condition: a";
+        let error = of("dns", text).unwrap_err();
+        assert!(error.contains("harmful answer"), "{error}");
     }
 
     #[test]

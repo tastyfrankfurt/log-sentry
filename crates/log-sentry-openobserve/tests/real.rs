@@ -60,6 +60,11 @@ fn rules() -> Vec<Rule> {
                 "  selection:\n    record_type: 'NULL'\n  timeframe: 1m\n  \
                  condition: selection | count() by src_ip > 2\n",
             ),
+            sigma(
+                9,
+                "dns",
+                "  selection:\n    answer|contains: real answer\n  condition: selection\n",
+            ),
         ],
     };
     let mut conversion = convert(&archive, &converter);
@@ -108,6 +113,10 @@ async fn rules_run_in_a_real_openobserve() {
     };
     let mut lookups = vec![lookup("a.o'real.example", "A", 0)];
     lookups.extend((1..=3).map(|n| lookup("many.example", "NULL", n)));
+    lookups.push(
+        json!({ "_timestamp": time, "action": "reply", "domain": "many.example",
+        "reply": "a real answer" }),
+    );
     logs.write("pihole", &lookups).await.unwrap();
     let blocked = format!(
         "0|Ubiquiti|UniFi Network|1.0|203|Blocked by Firewall|4|proto=TCP spt=5000 dpt=4444 \
@@ -489,4 +498,75 @@ async fn lookups_that_skip_pi_hole_are_found() {
         .map(|row| row.domain.as_deref().unwrap())
         .collect();
     assert_eq!(names, ["Direct-Ads.example", "direct-other.example"]);
+}
+
+/// The line of an answer does not say who asked.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn answers_belong_to_the_devices_that_asked() {
+    const ASKS: &str = "192.168.7.8";
+    const ALSO_ASKS: &str = "192.168.7.9";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time = i64::try_from(now.as_micros()).unwrap() - 5 * MINUTE;
+    let query = |client: &str, name: &str, record: &str, offset: i64| {
+        json!({ "_timestamp": time + offset, "action": "query", "client": client,
+            "domain": name, "qtype": record })
+    };
+    let reply = |action: &str, name: &str, text: &str, offset: i64| json!({ "_timestamp": time + offset, "action": action, "domain": name, "reply": text });
+    let command = "it's IEX (New-Object)";
+    let rows = [
+        query(ASKS, "answer-one.example", "TXT", 0),
+        reply("reply", "answer-one.example", command, 1000),
+        reply("reply", "answer-one.example", "a second part", 1000),
+        // Long before the answer, so it was about another one.
+        query(ALSO_ASKS, "answer-one.example", "TXT", -2 * MINUTE),
+        // Two devices at once. The second gets it from Pi-hole's memory.
+        query(ASKS, "answer-two.example", "TXT", 0),
+        reply("reply", "answer-two.example", command, 1000),
+        query(ALSO_ASKS, "answer-two.example", "TXT", 2000),
+        reply("cached", "answer-two.example", command, 3000),
+        // Another type of record, and an ordinary answer.
+        query(ASKS, "answer-three.example", "A", 0),
+        reply("reply", "answer-three.example", command, 1000),
+        query(ASKS, "answer-four.example", "TXT", 0),
+        reply("reply", "answer-four.example", "v=spf1 -all", 1000),
+    ];
+    logs.write("pihole", &rows).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let archive = Archive {
+        commit: "c".into(),
+        files: vec![sigma(
+            8,
+            "dns",
+            "  selection:\n    record_type: TXT\n    answer|contains: IEX\n  \
+             condition: selection\n",
+        )],
+    };
+    let rules = convert(&archive, &SqlConverter::new().unwrap()).rules;
+    let module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let range = TimeRange {
+        start: time - 10 * MINUTE,
+        end: time + MINUTE,
+    };
+    let rows = module.search(&rules[0], range, 10).await.unwrap();
+    let mut found: Vec<_> = rows
+        .iter()
+        .map(|row| ["target", "device", "detail"].map(|name| row[name].as_str().unwrap()))
+        .collect();
+    found.sort_unstable();
+    let shared = format!("TXT, several devices asked at that time, answer: {command}");
+    assert_eq!(
+        found,
+        [
+            [
+                "answer-one.example",
+                ASKS,
+                &format!("TXT, answer: {command}")
+            ],
+            ["answer-two.example", ASKS, &shared],
+            ["answer-two.example", ALSO_ASKS, &shared],
+        ]
+    );
 }
