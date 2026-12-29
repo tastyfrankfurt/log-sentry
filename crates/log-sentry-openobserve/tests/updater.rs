@@ -93,7 +93,13 @@ impl World {
             let text = self
                 .sentinel
                 .iter()
-                .find(|(known, _)| path.ends_with(known.as_str()))
+                .find(|(known, _)| {
+                    path.ends_with(known.as_str())
+                        || request
+                            .url
+                            .query()
+                            .is_some_and(|query| query.contains(known))
+                })
                 .map(|(_, text)| text.clone());
             return text.map_or(ResponseTemplate::new(404), |text| {
                 ResponseTemplate::new(200).set_body_string(text)
@@ -699,13 +705,22 @@ fn sentinel_rule(number: u8, period: &str, query: &str) -> (String, String) {
     (format!("/Rule%20{number}.yaml"), text)
 }
 
+/// GitHub's answer about the newest commit.
+fn commit(sha: &str, date: &str) -> String {
+    json!([{ "sha": sha, "commit": { "committer": { "date": date } } }]).to_string()
+}
+
 fn sentinel_files(rules: Vec<(String, String)>) -> Vec<(String, String)> {
     let names: Vec<String> = rules
         .iter()
         .map(|(path, _)| format!("Analytic Rules{}", path.replace("%20", " ")))
         .collect();
     let mut files = rules;
-    files.push(("/commits".into(), json!([{ "sha": COMMIT }]).to_string()));
+    files.push(("/commits".into(), commit(COMMIT, "2026-01-01T00:00:00Z")));
+    files.push((
+        "/DNS%20Essentials/Data/Solution_DNS.json".into(),
+        json!({ "Analytic Rules": [] }).to_string(),
+    ));
     files.push((
         "/Data/Solution_NetworkSessionEssentials.json".into(),
         json!({ "Analytic Rules": names }).to_string(),
@@ -817,6 +832,108 @@ async fn microsofts_rules_run_as_often_as_their_counting_needs() {
     assert_eq!(setup.world.lock().unwrap().ranges.len(), searches);
 }
 
+/// Rules for DNS that are made up, in the forms that Microsoft uses.
+#[tokio::test]
+async fn microsofts_rules_for_dns_are_used_too() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    let failed = "_Im_Dns(starttime=ago(1h), responsecodename='NXDOMAIN')";
+    let count = "summarize N=count() by SrcIpAddr";
+    let join = |kind: &str, table: &str| {
+        format!(
+            "\n  {failed} | {count}, bin(TimeGenerated, 10min) | where N > 5\n  \
+             | join {kind}({table} | summarize Names=makeset(DnsQuery) by SrcIpAddr) on SrcIpAddr\n  \
+             | project-away SrcIpAddr1"
+        )
+    };
+    let lookups = |stages: &str| format!("\n  _Im_Dns | {stages}");
+    let mut files = sentinel_files(vec![sentinel_rule(10, "1h", COUNT)]);
+    let mut names = Vec::new();
+    let queries = [
+        join("kind=inner ", failed),
+        lookups(
+            "where DnsQuery has_any ('tunnel-a.example', 'b_c') | summarize count() by SrcIpAddr, DnsQuery",
+        ),
+        lookups(
+            "summarize Who=make_set(SrcIpAddr, 9) by DnsQuery, Limit = 2 | mv-expand Who \
+             | extend Part = split(DnsQuery, '.')[1], At = indexof(DnsQuery, '.') \
+             | extend Rest = iff(At != -1, substring(DnsQuery, At + 1), DnsQuery)",
+        ),
+        join("", failed),
+        join("kind=leftanti ", failed),
+        join("kind=inner ", "_Im_Dns(starttime=ago(1d))"),
+        join("kind=inner ", "OtherTable"),
+        "\n  _Im_Dns(responsecodename='SERVFAIL')".into(),
+        lookups("where DnsQuery has_any ('a|b')"),
+        lookups("where DnsResponseName == 'x'"),
+        lookups("project-away Nothing"),
+        lookups("summarize count() by Limit = 2"),
+        lookups("extend Part = make(DnsQuery)[1]"),
+    ];
+    for (number, query) in (20..).zip(&queries) {
+        let (path, mut text) = sentinel_rule(number, "1h", query);
+        if number == 22 {
+            text.push_str(
+                "entityMappings:\n  - entityType: IP\n    fieldMappings:\n      \
+                 - identifier: Address\n        columnName: Who\n",
+            );
+        }
+        names.push(format!("Analytic Rules{}", path.replace("%20", " ")));
+        files.push((format!("/DNS%20Essentials/Analytic%20Rules{path}"), text));
+    }
+    for (path, text) in &mut files {
+        if path.ends_with("Solution_DNS.json") {
+            *text = json!({ "Analytic Rules": names }).to_string();
+        }
+    }
+    // The rules for DNS changed last.
+    let newer = "c".repeat(40);
+    files.insert(
+        0,
+        (
+            "DNS+Essentials".into(),
+            commit(&newer, "2026-01-03T00:00:00Z"),
+        ),
+    );
+    setup.world.lock().unwrap().sentinel = files;
+
+    let report = setup.updater.update(NOW, false).await.unwrap();
+
+    assert_eq!(report.sentinel_commit, Some(newer));
+    let reasons: Vec<&str> = report.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "uses a join of the kind innerunique",
+            "uses a join of the kind leftanti",
+            "compares two different times",
+            "reads OtherTable",
+            "looks for a result that these logs do not have",
+            "looks for words that are not supported",
+            "searches for a value that Pi-hole does not log",
+            "uses the column Nothing",
+            "groups by nothing that changes",
+            "uses a place in a list that is not supported",
+        ]
+    );
+    let world = setup.world.lock().unwrap();
+    assert_eq!(
+        world.installed(),
+        [&name(1), &name(10), &name(20), &name(21), &name(22)]
+    );
+    let sql = |number: u8| {
+        let pipeline = world.pipelines.iter().find(|p| p["name"] == name(number));
+        let source = &pipeline.unwrap()["source"];
+        assert_eq!(source["trigger_condition"]["period"], 60);
+        source["query_condition"]["sql"].as_str().unwrap()
+    };
+    assert!(sql(20).contains(r#"ON one."SrcIpAddr" = other."SrcIpAddr""#));
+    assert!(sql(20).contains("% 600000000"));
+    assert!(sql(21).contains("tunnel-a[.]example|b_c"));
+    // A number in GROUP BY would be the place of a column.
+    assert!(sql(22).contains(r#"GROUP BY "DnsQuery")"#));
+    assert!(sql(22).contains(r#""Who" AS "SrcIpAddr""#));
+}
+
 const BEACON: &str = "
   _Im_NetworkSession
   | sort by SrcIpAddr asc, TimeGenerated asc
@@ -885,7 +1002,7 @@ async fn a_daily_check_only_changes_microsofts_rules() {
     let mut files = sentinel_files(vec![sentinel_rule(11, "1h", COUNT)]);
     for (path, text) in &mut files {
         if path == "/commits" {
-            *text = json!([{ "sha": "b".repeat(40) }]).to_string();
+            *text = commit(&"b".repeat(40), "2026-01-02T00:00:00Z");
         }
     }
     {

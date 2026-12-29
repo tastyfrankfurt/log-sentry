@@ -16,6 +16,8 @@ pub enum Expr {
     List(Vec<Expr>),
     Call(String, Vec<(Option<String>, Expr)>),
     Operator(&'static str, Box<Expr>, Box<Expr>),
+    /// One value of a list, counted from zero, such as `split(name, ".")[1]`.
+    Item(Box<Expr>, usize),
 }
 
 /// A result with the names that a query gives it.
@@ -33,6 +35,14 @@ pub enum Stage {
     Summarize(Vec<Item>, Vec<Item>),
     /// Columns, and whether each one goes up.
     Sort(Vec<(String, bool)>),
+    /// The columns to leave out.
+    ProjectAway(Vec<String>),
+    /// Gives each value of the list in this column a row of its own.
+    Expand(String),
+    /// Every pair of rows from both queries that have the same values in these
+    /// columns. A column of the second query whose name is taken gets a `1` at
+    /// the end. This is the only kind of join that is read.
+    InnerJoin(Box<Program>, Vec<String>),
     /// Fixes the order of the rows, which every stage here does anyway.
     Serialize,
 }
@@ -77,6 +87,13 @@ impl Parser {
             self.expect(";")?;
             self.constants.insert(name, value);
         }
+        let program = self.pipeline()?;
+        self.take(";");
+        Ok(program)
+    }
+
+    /// A table and the stages after it.
+    fn pipeline(&mut self) -> Result<Program, String> {
         let table = self.name()?;
         let arguments = if self.take("(") {
             self.arguments()?
@@ -87,7 +104,6 @@ impl Parser {
         while self.take("|") {
             stages.push(self.stage()?);
         }
-        self.take(";");
         Ok(Program {
             table,
             arguments,
@@ -96,11 +112,18 @@ impl Parser {
     }
 
     fn stage(&mut self) -> Result<Stage, String> {
-        let name = self.name()?;
+        let mut name = self.name()?;
+        // Such as `project-away`.
+        if self.take("-") {
+            name = format!("{name}-{}", self.name()?);
+        }
         Ok(match name.as_str() {
             "where" => Stage::Where(self.expression()?),
             "extend" => Stage::Extend(self.items()?),
             "project" => Stage::Project(self.items()?),
+            "project-away" => Stage::ProjectAway(self.names()?),
+            "mv-expand" => Stage::Expand(self.name()?),
+            "join" => self.join()?,
             "serialize" => Stage::Serialize,
             "summarize" => {
                 let values = if self.is_word("by") {
@@ -136,6 +159,39 @@ impl Parser {
             }
             _ => return Err(format!("uses the operator {name}")),
         })
+    }
+
+    fn join(&mut self) -> Result<Stage, String> {
+        // Without a kind, KQL drops rows of the first query that look the same.
+        let kind = if self.take_word("kind") {
+            self.expect("=")?;
+            self.name()?
+        } else {
+            "innerunique".into()
+        };
+        if kind != "inner" {
+            return Err(format!("uses a join of the kind {kind}"));
+        }
+        self.expect("(")?;
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("is nested too deeply".into());
+        }
+        let other = self.pipeline()?;
+        self.depth -= 1;
+        self.expect(")")?;
+        if !self.take_word("on") {
+            return Err("uses join without on".into());
+        }
+        Ok(Stage::InnerJoin(Box::new(other), self.names()?))
+    }
+
+    fn names(&mut self) -> Result<Vec<String>, String> {
+        let mut names = vec![self.name()?];
+        while self.take(",") {
+            names.push(self.name()?);
+        }
+        Ok(names)
     }
 
     fn items(&mut self) -> Result<Vec<Item>, String> {
@@ -262,6 +318,10 @@ impl Parser {
             Token::Number(number) => Expr::Number(number),
             Token::Time(time) => Expr::Time(time),
             Token::Text(text) => Expr::Text(text),
+            Token::Symbol("-") => match self.tokens.next() {
+                Some(Token::Number(number)) => Expr::Number(-number),
+                _ => return Err("has - where it is not supported".into()),
+            },
             Token::Symbol("(") => {
                 let mut values = self.list(")")?;
                 match values.pop() {
@@ -276,13 +336,23 @@ impl Parser {
             Token::Symbol("[") => Expr::List(self.list("]")?),
             Token::Name(name) if self.take("(") => {
                 let mut arguments = self.arguments()?;
-                match (name.as_str(), arguments.pop()) {
+                let value = match (name.as_str(), arguments.pop()) {
                     ("dynamic", Some((None, list @ Expr::List(_)))) if arguments.is_empty() => list,
                     (_, last) => {
                         arguments.extend(last);
                         Expr::Call(name, arguments)
                     }
+                };
+                if !self.take("[") {
+                    return Ok(value);
                 }
+                let index = match self.tokens.next() {
+                    Some(Token::Number(index)) => usize::try_from(index).ok(),
+                    _ => None,
+                };
+                self.expect("]")?;
+                let index = index.ok_or("uses a place in a list that is not supported")?;
+                Expr::Item(Box::new(value), index)
             }
             Token::Name(name) => match name.to_ascii_lowercase().as_str() {
                 "true" => Expr::Bool(true),

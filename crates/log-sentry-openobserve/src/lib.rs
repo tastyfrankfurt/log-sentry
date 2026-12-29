@@ -6,6 +6,7 @@
 pub mod cef;
 mod checks;
 mod client;
+mod dns;
 mod module;
 mod pipelines;
 mod replay;

@@ -6,17 +6,22 @@ use log_sentry_detection::{
 };
 use rsigma_convert::backends::postgres::string_literal;
 
-use crate::sigma::{constants, firewall_events, one_line};
+use crate::{
+    dns::Lookups,
+    sigma::{constants, firewall_events, one_line},
+};
 
 /// Microsoft's name for all network connections in one form.
-const TABLE: &str = "_Im_NetworkSession";
+const CONNECTIONS: &str = "_Im_NetworkSession";
+/// The same for all lookups in DNS.
+const LOOKUPS: &str = "_Im_Dns";
 const SESSIONS: &str = include_str!("../sql/network_sessions.sql");
 const SUMMARY: &str = include_str!("../sql/firewall_summary.sql");
 /// The columns of `network_sessions.sql`, and whether UniFi has the value.
 ///
 /// A rule can show a value that is missing, but not search for it, because it
 /// would then never match.
-const COLUMNS: [(&str, bool); 13] = [
+const CONNECTION_COLUMNS: &[(&str, bool)] = &[
     ("TimeGenerated", true),
     ("SrcIpAddr", true),
     ("DstIpAddr", true),
@@ -31,18 +36,58 @@ const COLUMNS: [(&str, bool); 13] = [
     ("SrcBytes", false),
     ("DstBytes", false),
 ];
+/// The same for `dns_sessions.sql`.
+const LOOKUP_COLUMNS: &[(&str, bool)] = &[
+    ("TimeGenerated", true),
+    ("EventStartTime", true),
+    ("EventEndTime", true),
+    ("SrcIpAddr", true),
+    ("DnsQuery", true),
+    ("Domain", true),
+    ("DnsQueryTypeName", true),
+    ("EventResultDetails", true),
+    ("DnsResponseCodeName", true),
+    ("EventResult", true),
+    ("EventCount", true),
+    ("EventVendor", true),
+    ("EventProduct", true),
+    ("Dvc", true),
+    ("_ResourceId", true),
+    ("DnsResponseName", false),
+];
 /// Addresses on a home network.
 pub(crate) const PRIVATE: &str =
     r"^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|[fF][cCdD]|[fF][eE][89aAbB]|::1$)";
-const NOT_DETAILS: [&str; 5] = [
+/// What a match already says elsewhere, or what is the same for every device.
+const NOT_DETAILS: &[&str] = &[
     "TimeGenerated",
     "SrcIpAddr",
     "DstIpAddr",
     "EventVendor",
     "EventProduct",
 ];
+const NOT_LOOKUP_DETAILS: &[&str] = &[
+    "TimeGenerated",
+    "SrcIpAddr",
+    "SrcIP",
+    "SrcIPs",
+    "DnsQuery",
+    "Domain",
+    "DomainName",
+    "Dvc",
+    "HostName",
+    "HostNameDomain",
+    "DomainIndex",
+    "ResourceId",
+    "Start",
+    "End",
+    "Starttime",
+    "Endtime",
+];
 /// The most characters of one value.
 const MAX_DETAIL: usize = 100;
+/// More, because names are longer than ports and the model needs a few of them.
+const MAX_LOOKUP_DETAIL: usize = 600;
 const MAX_STAGES: usize = 50;
 const MAX_SQL: usize = 50_000;
 const SECOND: i64 = 1_000_000;
@@ -56,38 +101,93 @@ pub(crate) fn convert(
     program: &Program,
     counting: Counting,
     details: &Details,
+    lookups: &Lookups,
 ) -> Result<SentinelSearch, String> {
-    let query = translate(program, counting)?;
+    let table = Table::of(&program.table, lookups)?;
+    let query = translate(program, counting, &table, lookups)?;
     Ok(SentinelSearch {
-        search: matches_sql(&query, &constants(details, "unifi"))?,
+        search: matches_sql(&query, &table, &constants(details, table.stream))?,
         span: query.span,
         regular: query.regular,
     })
 }
 
+/// What Microsoft calls a table, made from the logs.
+struct Table<'a> {
+    name: &'static str,
+    sql: String,
+    columns: &'static [(&'static str, bool)],
+    /// Where a match says that it comes from.
+    stream: &'static str,
+    /// What makes the logs, for messages.
+    source: &'static str,
+    /// The errors of a lookup that the logs can show.
+    errors: &'a [&'static str],
+    not_details: &'static [&'static str],
+    max_detail: usize,
+}
+
+impl<'a> Table<'a> {
+    fn of(name: &str, lookups: &'a Lookups) -> Result<Self, String> {
+        match name {
+            CONNECTIONS => Ok(Self {
+                name: CONNECTIONS,
+                sql: sessions(),
+                columns: CONNECTION_COLUMNS,
+                stream: "unifi",
+                source: "UniFi",
+                errors: &[],
+                not_details: NOT_DETAILS,
+                max_detail: MAX_DETAIL,
+            }),
+            LOOKUPS => Ok(Self {
+                name: LOOKUPS,
+                sql: lookups.sessions(),
+                columns: LOOKUP_COLUMNS,
+                stream: lookups.stream(),
+                source: "Pi-hole",
+                errors: lookups.errors(),
+                not_details: NOT_LOOKUP_DETAILS,
+                max_detail: MAX_LOOKUP_DETAIL,
+            }),
+            _ => Err(format!("reads {name}")),
+        }
+    }
+}
+
 /// Gives the results of a rule the same columns as the matches of Sigma rules.
-/// The device is the side that is on the home network.
-fn matches_sql(query: &Query, constants: &str) -> Result<String, String> {
+fn matches_sql(query: &Query, table: &Table<'_>, constants: &str) -> Result<String, String> {
     if !query.has("SrcIpAddr") {
         return Err("does not say which device it is about".into());
     }
-    let other = if query.has("DstIpAddr") {
-        "\"DstIpAddr\""
-    } else {
-        "CAST(NULL AS VARCHAR)"
+    let column = |name: &str| {
+        if query.has(name) {
+            quote(name)
+        } else {
+            "CAST(NULL AS VARCHAR)".into()
+        }
     };
     let seen = if query.has("TimeGenerated") {
         "\"TimeGenerated\""
     } else {
         NOW
     };
-    let detail = query.detail();
-    let home = is_private("\"SrcIpAddr\"");
+    let (device, target) = if table.name == LOOKUPS {
+        ("\"SrcIpAddr\"".into(), column("DnsQuery"))
+    } else {
+        // The device is the side that is on the home network.
+        let other = column("DstIpAddr");
+        let home = is_private("\"SrcIpAddr\"");
+        (
+            format!("CASE WHEN {home} THEN \"SrcIpAddr\" ELSE {other} END"),
+            format!("CASE WHEN {home} THEN {other} ELSE \"SrcIpAddr\" END"),
+        )
+    };
+    let detail = query.detail(table);
     Ok(format!(
         "SELECT {NOW} AS _timestamp, max(seen) AS last_seen, min(seen) AS first_seen, \
          device, target, max(detail) AS detail, count(*) AS matches, {constants} \
-         FROM (SELECT CASE WHEN {home} THEN \"SrcIpAddr\" ELSE {other} END AS device, \
-         CASE WHEN {home} THEN {other} ELSE \"SrcIpAddr\" END AS target, \
+         FROM (SELECT {device} AS device, {target} AS target, \
          {seen} AS seen, {detail} AS detail FROM ({})) \
          GROUP BY device, target",
         query.sql
@@ -113,14 +213,15 @@ impl Query {
 
     /// What the rule found, apart from the addresses and times, as text such as
     /// `DstPortNumber=443`.
-    fn detail(&self) -> String {
+    fn detail(&self, table: &Table<'_>) -> String {
+        let length = table.max_detail;
         let parts: Vec<String> = self
             .columns
             .iter()
-            .filter(|column| column.known && !NOT_DETAILS.contains(&column.name.as_str()))
+            .filter(|column| column.known && !table.not_details.contains(&column.name.as_str()))
             .map(|column| {
                 format!(
-                    "'{0}=' || coalesce(substr(CAST(\"{0}\" AS VARCHAR), 1, {MAX_DETAIL}), '')",
+                    "'{0}=' || coalesce(substr(CAST(\"{0}\" AS VARCHAR), 1, {length}), '')",
                     column.name
                 )
             })
@@ -144,7 +245,7 @@ struct Column {
     known: bool,
 }
 
-/// Part of a query. `known` is false if it needs a value that UniFi does not
+/// Part of a query. `known` is false if it needs a value that the logs do not
 /// have.
 struct Sql {
     text: String,
@@ -172,14 +273,21 @@ pub fn firewall_summary() -> String {
     one_line(SUMMARY).replace("{{sessions}}", &sessions())
 }
 
-fn translate(program: &Program, counting: Counting) -> Result<Query, String> {
-    let program = program.clone();
-    if program.table != TABLE {
-        return Err(format!("reads {}", program.table));
+fn translate(
+    program: &Program,
+    counting: Counting,
+    table: &Table<'_>,
+    lookups: &Lookups,
+) -> Result<Query, String> {
+    if program.stages.len() > MAX_STAGES {
+        return Err("has too many steps".into());
     }
     let mut state = Translator {
-        sql: sessions(),
-        columns: COLUMNS
+        table,
+        lookups,
+        sql: table.sql.clone(),
+        columns: table
+            .columns
             .iter()
             .map(|(name, known)| Column {
                 name: (*name).to_owned(),
@@ -187,17 +295,15 @@ fn translate(program: &Program, counting: Counting) -> Result<Query, String> {
             })
             .collect(),
         order: Vec::new(),
+        times: times(program),
         span: Some(0),
         regular: Cell::new(false),
         counting,
     };
-    for (name, value) in program.arguments {
+    for (name, value) in &program.arguments {
         state.argument(name.as_deref().unwrap_or_default(), value)?;
     }
-    if program.stages.len() > MAX_STAGES {
-        return Err("has too many steps".into());
-    }
-    for stage in program.stages {
+    for stage in &program.stages {
         state.stage(stage)?;
         check_size(&state.sql)?;
     }
@@ -209,70 +315,103 @@ fn translate(program: &Program, counting: Counting) -> Result<Query, String> {
     })
 }
 
-struct Translator {
+/// The part of the time that a query asks for.
+fn times(program: &Program) -> [Option<&Expr>; 2] {
+    ["starttime", "endtime"].map(|wanted| {
+        program
+            .arguments
+            .iter()
+            .find(|(name, _)| {
+                name.as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+            })
+            .map(|(_, value)| value)
+    })
+}
+
+struct Translator<'a> {
+    table: &'a Table<'a>,
+    lookups: &'a Lookups,
     sql: String,
     columns: Vec<Column>,
     /// How the rows are sorted, which is what `next` goes by.
     order: Vec<(String, bool)>,
+    times: [Option<&'a Expr>; 2],
     span: Option<i64>,
     regular: Cell<bool>,
     counting: Counting,
 }
 
-impl Translator {
-    fn argument(&mut self, name: &str, value: Expr) -> Result<(), String> {
-        let compare = |column: &str, operator, value| {
+impl Translator<'_> {
+    fn argument(&mut self, name: &str, value: &Expr) -> Result<(), String> {
+        let compare = |column: &str, operator| {
             Expr::Operator(
                 operator,
                 Box::new(Expr::Name(column.into())),
-                Box::new(value),
+                Box::new(value.clone()),
             )
         };
         let condition = match name.to_ascii_lowercase().as_str() {
             // The pipeline chooses the time.
-            "starttime" | "endtime" if is_time(&value) => return Ok(()),
-            "eventresult" => compare("EventResult", "==", value),
-            _ => return Err(format!("uses the argument {name} of {TABLE}")),
+            "starttime" | "endtime" if is_time(value) => return Ok(()),
+            "eventresult" if self.table.name == CONNECTIONS => compare("EventResult", "=="),
+            "responsecodename" if self.table.name == LOOKUPS => {
+                match value {
+                    Expr::Text(code) if self.table.errors.contains(&code.as_str()) => {}
+                    _ => return Err("looks for a result that these logs do not have".into()),
+                }
+                compare("EventResultDetails", "==")
+            }
+            "domain_has_any" if self.table.name == LOOKUPS => compare("DnsQuery", "has_any"),
+            _ => return Err(format!("uses the argument {name} of {}", self.table.name)),
         };
-        self.stage(Stage::Where(condition))
+        self.stage(&Stage::Where(condition))
     }
 
-    fn stage(&mut self, stage: Stage) -> Result<(), String> {
+    fn stage(&mut self, stage: &Stage) -> Result<(), String> {
         match stage {
             Stage::Serialize => {}
             Stage::Where(condition) => {
-                let condition = self.known(&condition)?;
+                let condition = self.known(condition)?;
                 self.sql = format!("SELECT * FROM ({}) WHERE {condition}", self.sql);
             }
             Stage::Sort(order) => {
-                for (column, _) in &order {
+                for (column, _) in order {
                     self.known(&Expr::Name(column.clone()))?;
                 }
-                self.order = order;
+                self.order.clone_from(order);
             }
             Stage::Extend(items) => {
                 let mut results = Vec::new();
-                for item in &items {
+                for item in items {
                     results.push(self.single(item)?);
                 }
                 // A result replaces a column with the same name.
-                let kept: Vec<_> = self
-                    .columns
-                    .iter()
-                    .filter(|column| results.iter().all(|(name, _)| *name != column.name))
-                    .map(|column| {
-                        let value = Sql {
-                            text: quote(&column.name),
-                            known: column.known,
-                        };
-                        (column.name.clone(), value)
-                    })
-                    .collect();
+                let kept = self.kept(|name| results.iter().all(|(new, _)| new != name));
                 self.select(kept.into_iter().chain(results).collect(), "")?;
             }
+            Stage::ProjectAway(names) => {
+                for name in names {
+                    self.value(&Expr::Name(name.clone()))?;
+                }
+                let kept = self.kept(|name| names.iter().all(|away| away != name));
+                self.select(kept, "")?;
+            }
+            Stage::Expand(name) => {
+                self.known(&Expr::Name(name.clone()))?;
+                let mut columns = self.kept(|_| true);
+                for (column, value) in &mut columns {
+                    if column == name {
+                        value.text = format!("unnest({})", value.text);
+                    }
+                }
+                self.select(columns, "")?;
+                self.order.clear();
+            }
+            Stage::InnerJoin(other, on) => self.join(other, on)?,
             Stage::Project(items) => {
                 let mut results = Vec::new();
-                for item in &items {
+                for item in items {
                     results.push(self.single(item)?);
                 }
                 self.select(results, "")?;
@@ -282,16 +421,25 @@ impl Translator {
                 let mut groups = Vec::new();
                 let span = by.iter().filter_map(|item| time_bin(&item.value)).min();
                 self.span = self.span.zip(span).map(|(old, new)| old.max(new));
-                for item in &by {
+                for item in by {
                     let (name, value) = self.single(item)?;
                     if !value.known {
-                        return Err(format!("groups by {name}, which UniFi does not log"));
+                        return Err(format!(
+                            "groups by {name}, which {} does not log",
+                            self.table.source
+                        ));
                     }
-                    groups.push(value.text.clone());
+                    // SQL would read a number here as the place of a column.
+                    if !is_constant(&item.value) {
+                        groups.push(value.text.clone());
+                    }
                     results.push((name, value));
                 }
                 for item in values {
                     results.extend(self.aggregate(item)?);
+                }
+                if groups.is_empty() && !by.is_empty() {
+                    return Err("groups by nothing that changes".into());
                 }
                 let groups = if groups.is_empty() {
                     String::new()
@@ -302,6 +450,74 @@ impl Translator {
                 self.order.clear();
             }
         }
+        Ok(())
+    }
+
+    /// The columns that stay as they are.
+    fn kept(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, Sql)> {
+        self.columns
+            .iter()
+            .filter(|column| keep(&column.name))
+            .map(|column| {
+                let value = Sql {
+                    text: quote(&column.name),
+                    known: column.known,
+                };
+                (column.name.clone(), value)
+            })
+            .collect()
+    }
+
+    fn join(&mut self, other: &Program, on: &[String]) -> Result<(), String> {
+        let table = Table::of(&other.table, self.lookups)?;
+        // One run gets the same logs for both sides.
+        if times(other) != self.times {
+            return Err("compares two different times".into());
+        }
+        let other = translate(other, self.counting, &table, self.lookups)?;
+        let mut columns: Vec<(String, Sql)> = self.kept(|_| true);
+        for (_, value) in &mut columns {
+            value.text = format!("one.{}", value.text);
+        }
+        for column in &other.columns {
+            let mut name = column.name.clone();
+            if self.columns.iter().any(|known| known.name == name) {
+                name.push('1');
+            }
+            let value = Sql {
+                text: format!("other.{}", quote(&column.name)),
+                known: column.known,
+            };
+            columns.push((name, value));
+        }
+        let mut conditions = Vec::new();
+        for name in on {
+            for columns in [&self.columns, &other.columns] {
+                let column = columns.iter().find(|column| column.name == *name);
+                if !column
+                    .ok_or_else(|| format!("uses the column {name}"))?
+                    .known
+                {
+                    return Err(format!(
+                        "joins by {name}, which {} does not log",
+                        self.table.source
+                    ));
+                }
+            }
+            conditions.push(format!("one.{0} = other.{0}", quote(name)));
+        }
+        let end = format!(
+            " AS one JOIN ({}) AS other ON {}",
+            other.sql,
+            conditions.join(" AND ")
+        );
+        self.select(columns, &end)?;
+        self.order.clear();
+        self.span = self
+            .span
+            .zip(other.span)
+            .map(|(left, right)| left.max(right));
+        self.regular.set(self.regular.get() || other.regular);
         Ok(())
     }
 
@@ -340,11 +556,11 @@ impl Translator {
     }
 
     /// The results of one function in `summarize`.
-    fn aggregate(&self, item: Item) -> Result<Vec<(String, Sql)>, String> {
-        let Expr::Call(function, arguments) = item.value else {
+    fn aggregate(&self, item: &Item) -> Result<Vec<(String, Sql)>, String> {
+        let Expr::Call(function, arguments) = &item.value else {
             return Err("summarizes in a way that is not supported".into());
         };
-        let arguments: Vec<Expr> = arguments.into_iter().map(|(_, value)| value).collect();
+        let arguments: Vec<&Expr> = arguments.iter().map(|(_, value)| value).collect();
         let default = |prefix: &str| match arguments.first() {
             Some(Expr::Name(column)) => format!("{prefix}_{column}"),
             _ => format!("{prefix}_"),
@@ -367,7 +583,7 @@ impl Translator {
             "min" => one("min(", "min")?,
             "max" => one("max(", "max")?,
             "avg" => one("avg(", "avg")?,
-            "make_set" => one("array_agg(DISTINCT ", "set")?,
+            "make_set" | "makeset" => one("array_agg(DISTINCT ", "set")?,
             "make_list" => one("array_agg(", "list")?,
             "arg_max" => {
                 let ([first, second], [by, column]) = (item.names.as_slice(), arguments.as_slice())
@@ -402,7 +618,10 @@ impl Translator {
         if sql.known {
             Ok(sql.text)
         } else {
-            Err("searches for a value that UniFi does not log".into())
+            Err(format!(
+                "searches for a value that {} does not log",
+                self.table.source
+            ))
         }
     }
 
@@ -416,6 +635,8 @@ impl Translator {
     fn value_of(&self, value: &Expr) -> Result<Sql, String> {
         Ok(match value {
             Expr::Text(text) => Sql::new(string_literal(text)),
+            // In brackets, because two of these signs would start a comment.
+            Expr::Number(number) if *number < 0 => Sql::new(format!("({number})")),
             Expr::Number(number) | Expr::Time(number) => Sql::new(number.to_string()),
             Expr::Bool(value) => Sql::new(if *value { "TRUE" } else { "FALSE" }),
             Expr::List(_) => return Err("uses a list in a way that is not supported".into()),
@@ -430,6 +651,7 @@ impl Translator {
                     known: column.known,
                 }
             }
+            Expr::Item(list, index) => self.item(list, *index)?,
             Expr::Operator(operator, left, right) => self.operator(operator, left, right)?,
             Expr::Call(function, arguments) => {
                 let values: Vec<&Expr> = arguments
@@ -465,8 +687,9 @@ impl Translator {
 
     fn list(&self, operator: &str, left: &Expr, right: &Expr) -> Result<Sql, String> {
         // has_any looks for whole words. In a number, that is all of it.
-        if operator == "has_any" && !matches!(left, Expr::Call(name, _) if name == "tostring") {
-            return Err("uses has_any on text".into());
+        let number = matches!(left, Expr::Call(name, _) if name == "tostring");
+        if operator == "has_any" && !number {
+            return self.has_any(left, right);
         }
         let single = std::slice::from_ref(right);
         let values = match right {
@@ -488,6 +711,62 @@ impl Translator {
         Ok(Sql {
             text: format!("({} {not}IN ({}))", left.text, texts.join(", ")),
             known: left.known,
+        })
+    }
+
+    /// Whether text has any of these words. A letter or a digit next to it would
+    /// make it another word, so `ngrok` is in `a.ngrok-b.example`.
+    fn has_any(&self, left: &Expr, right: &Expr) -> Result<Sql, String> {
+        let unknown = "looks for words that are not supported";
+        let words = match right {
+            Expr::List(words) => words.as_slice(),
+            _ => std::slice::from_ref(right),
+        };
+        let words = words
+            .iter()
+            .map(|word| match word {
+                Expr::Text(word) if !word.is_empty() => word
+                    .chars()
+                    .map(|letter| match letter {
+                        '.' => Some("[.]".to_owned()),
+                        '-' | '_' => Some(letter.to_string()),
+                        _ => letter.is_ascii_alphanumeric().then(|| letter.to_string()),
+                    })
+                    .collect::<Option<String>>(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|words| !words.is_empty())
+            .ok_or(unknown)?;
+        let left = self.value(left)?;
+        let pattern = format!("(?i)(^|[^a-z0-9])({})([^a-z0-9]|$)", words.join("|"));
+        Ok(Sql {
+            text: format!("re_match({}, {})", left.text, string_literal(&pattern)),
+            known: left.known,
+        })
+    }
+
+    /// A part of a text that `split` takes apart. It is empty if there are fewer.
+    fn item(&self, list: &Expr, index: usize) -> Result<Sql, String> {
+        let parts = match list {
+            Expr::Call(name, arguments) if name == "split" => arguments.as_slice(),
+            _ => &[],
+        };
+        let [(None, text), (None, Expr::Text(separator))] = parts else {
+            return Err("uses a place in a list that is not supported".into());
+        };
+        if separator.is_empty() {
+            return Err("splits text in a way that is not supported".into());
+        }
+        let text = self.value(text)?;
+        Ok(Sql {
+            text: format!(
+                "split_part({}, {}, {})",
+                text.text,
+                string_literal(separator),
+                index.saturating_add(1)
+            ),
+            known: text.known,
         })
     }
 
@@ -516,6 +795,33 @@ impl Translator {
             ("not", [value]) => wrap("(NOT ", value, ")"),
             ("tostring", [value]) => wrap("CAST(", value, " AS VARCHAR)"),
             ("toreal" | "todouble", [value]) => wrap("CAST(", value, " AS DOUBLE)"),
+            ("toint" | "tolong", [value]) => wrap("CAST(", value, " AS BIGINT)"),
+            ("isnotempty", [value]) => wrap("(coalesce(CAST(", value, " AS VARCHAR), '') <> '')"),
+            // KQL counts the characters from zero, and SQL from one.
+            ("indexof", [text, word]) => {
+                let (text, word) = (self.value(text)?, self.value(word)?);
+                Ok(Sql {
+                    text: format!("(strpos({}, {}) - 1)", text.text, word.text),
+                    known: text.known && word.known,
+                })
+            }
+            ("substring", [text, start]) => {
+                let (text, start) = (self.value(text)?, self.value(start)?);
+                Ok(Sql {
+                    text: format!("substr({}, {} + 1)", text.text, start.text),
+                    known: text.known && start.known,
+                })
+            }
+            ("iff" | "iif", [test, yes, no]) => {
+                let (test, yes, no) = (self.value(test)?, self.value(yes)?, self.value(no)?);
+                Ok(Sql {
+                    text: format!(
+                        "(CASE WHEN {} THEN {} ELSE {} END)",
+                        test.text, yes.text, no.text
+                    ),
+                    known: test.known && yes.known && no.known,
+                })
+            }
             ("array_length", [value]) => wrap("array_length(", value, ")"),
             ("now" | "ago", _) => Err("compares with the time of the run".into()),
             ("bin", [value, Expr::Time(size) | Expr::Number(size)]) if *size > 0 => {
@@ -631,6 +937,14 @@ fn time_bin(value: &Expr) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+/// Whether a value is the same in every row.
+fn is_constant(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::Text(_) | Expr::Number(_) | Expr::Time(_) | Expr::Bool(_)
+    )
 }
 
 fn check_size(sql: &str) -> Result<(), String> {

@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use crate::{
     ConvertError, SqlConverter,
+    dns::unbound_failures,
     pipelines::Pipelines,
     sentinel::PRIVATE,
     sigma::{LOOKUP_STREAMS, Stream, direct_lookups, firewall_events, one_line},
@@ -77,10 +78,22 @@ impl OpenObserve {
             found => {
                 found?;
                 self.converter = self.converter.clone().with_unbound(&allowed);
+                if self.unbound_answers(range).await? {
+                    self.converter = self.converter.clone().with_unbound_answers();
+                }
             }
         }
         self.unbound = Some(allowed);
         Ok(true)
+    }
+
+    /// Whether Unbound logs how it answered, which is a setting of its own. The
+    /// field does not exist if it never did.
+    async fn unbound_answers(&self, range: TimeRange) -> Result<bool, SearchError> {
+        match self.logs.search(&unbound_failures(), range, 1).await {
+            Err(error) if error.is_missing_field("rcode") => Ok(false),
+            found => Ok(!found?.rows.is_empty()),
+        }
     }
 
     fn lookups_in_pihole() -> String {

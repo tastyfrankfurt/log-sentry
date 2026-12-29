@@ -24,7 +24,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     sigma["Sigma archive"] --> convert["Turn into SQL"]
-    ms["Microsoft Sentinel rules"] --> convert
+    ms["Microsoft Sentinel rules<br/>for connections and DNS"] --> convert
     convert -->|"does not fit the logs"| skipped["Skipped, with the reason"]
     convert --> off{"Did you turn it off?"}
     off -->|yes| held["Held back"]

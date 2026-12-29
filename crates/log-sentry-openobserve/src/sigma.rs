@@ -13,7 +13,10 @@ use rsigma_parser::{Detection, LogSource, SigmaString, SigmaValue};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::sql::{Param, render};
+use crate::{
+    dns::Lookups,
+    sql::{Param, render},
+};
 
 /// How the fields in Sigma rules are named in each stream. A rule that uses any
 /// other field is skipped. Add a field only after checking it in real logs.
@@ -72,7 +75,7 @@ pub(crate) fn direct_lookups(allowed: &[IpAddr]) -> String {
 }
 
 /// The lookups in Pi-hole, together with those sent straight to Unbound.
-fn all_lookups(allowed: &[IpAddr]) -> String {
+pub(crate) fn all_lookups(allowed: &[IpAddr]) -> String {
     format!(
         "(SELECT _timestamp, action, client, domain, qtype FROM {} UNION ALL {}) \
          WHERE action = 'query'",
@@ -154,6 +157,7 @@ type Fields = &'static [(&'static str, &'static str)];
 #[derive(Debug, Clone)]
 pub struct SqlConverter {
     streams: [StreamConverter; 2],
+    lookups: Lookups,
 }
 
 impl SqlConverter {
@@ -163,6 +167,7 @@ impl SqlConverter {
                 StreamConverter::new(Stream::Pihole)?,
                 StreamConverter::new(Stream::Unifi)?,
             ],
+            lookups: Lookups::default(),
         })
     }
 
@@ -176,6 +181,15 @@ impl SqlConverter {
                 converter.label = LOOKUP_STREAMS;
             }
         }
+        self.lookups.add_unbound(allowed);
+        self
+    }
+
+    /// Makes Microsoft's rules also look at how Unbound answered. Its stream has to
+    /// have such lines.
+    #[must_use]
+    pub fn with_unbound_answers(mut self) -> Self {
+        self.lookups.add_unbound_answers();
         self
     }
 }
@@ -200,7 +214,7 @@ impl RuleConverter for SqlConverter {
         counting: kql::Counting,
         details: &Details,
     ) -> Result<SentinelSearch, String> {
-        crate::sentinel::convert(query, counting, details)
+        crate::sentinel::convert(query, counting, details, &self.lookups)
     }
 }
 

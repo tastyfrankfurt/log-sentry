@@ -68,18 +68,30 @@ fn rules() -> Vec<Rule> {
         ],
     };
     let mut conversion = convert(&archive, &converter);
-    let query = "_Im_NetworkSession\n| where DstPortNumber == 4444\n\
-        | summarize Count = count() by SrcIpAddr, DstIpAddr\n| where Count > 0";
-    let microsoft = RuleFile {
-        path: "Analytic Rules/4.yaml".into(),
+    let microsoft = |number: u8, query: &str| RuleFile {
+        path: format!("Analytic Rules/{number}.yaml"),
         text: json!({
-            "id": id(4), "name": "Rule 4", "description": "d", "severity": "High",
-            "queryPeriod": "1h", "query": query, "kind": "Scheduled",
+            "id": id(number), "name": format!("Rule {number}"), "description": "d",
+            "severity": "High", "queryPeriod": "1h", "query": query, "kind": "Scheduled",
             "triggerOperator": "gt", "triggerThreshold": 0,
         })
         .to_string(),
     };
-    let (rules, skipped) = convert_sentinel("c", &[microsoft], &converter);
+    let files = [
+        microsoft(
+            4,
+            "_Im_NetworkSession\n| where DstPortNumber == 4444\n\
+             | summarize Count = count() by SrcIpAddr, DstIpAddr\n| where Count > 0",
+        ),
+        microsoft(
+            10,
+            "_Im_Dns(responsecodename='NXDOMAIN')\n| where DnsQuery has_any ('no-such')\n\
+             | summarize Names = make_set(DnsQuery) by SrcIpAddr\n\
+             | join kind=inner (_Im_Dns | summarize Times = count() by SrcIpAddr) on SrcIpAddr\n\
+             | mv-expand Names",
+        ),
+    ];
+    let (rules, skipped) = convert_sentinel("c", &files, &converter);
     conversion.rules.extend(rules);
     conversion.skipped.extend(skipped);
     assert_eq!(conversion.skipped, []);
@@ -117,6 +129,11 @@ async fn rules_run_in_a_real_openobserve() {
         json!({ "_timestamp": time, "action": "reply", "domain": "many.example",
         "reply": "a real answer" }),
     );
+    lookups.push(lookup("no-such.example", "A", 4));
+    lookups.push(
+        json!({ "_timestamp": time, "action": "nxdomain", "domain": "no-such.example",
+        "reply": "NXDOMAIN" }),
+    );
     logs.write("pihole", &lookups).await.unwrap();
     let blocked = format!(
         "0|Ubiquiti|UniFi Network|1.0|203|Blocked by Firewall|4|proto=TCP spt=5000 dpt=4444 \
@@ -152,7 +169,7 @@ async fn rules_run_in_a_real_openobserve() {
             .iter()
             .filter(|r| r.origin == Origin::Sentinel)
             .count(),
-        1
+        2
     );
 
     let connections = module.connections(range, 10).await.unwrap();
@@ -650,4 +667,152 @@ async fn many_failed_lookups_are_counted_for_each_device() {
         (most.domain.as_str(), most.queries),
         ("missing-0.example", 2)
     );
+}
+
+/// The three forms of Microsoft's rules for DNS, with queries that are made up.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn microsofts_rules_find_failed_lookups() {
+    const MANY: &str = "192.168.7.20";
+    const FEW: &str = "192.168.7.21";
+    const DIRECT: &str = "192.168.7.22";
+    const PI_HOLE: &str = "192.168.7.23";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    // All in the same ten minutes on the clock.
+    let time = (now / (10 * MINUTE) - 1) * 10 * MINUTE;
+    let query = |client: &str, name: &str, offset: i64| {
+        json!({ "_timestamp": time + offset, "action": "query", "client": client,
+            "domain": name, "qtype": "A" })
+    };
+    let missing = |name: &str, offset: i64| {
+        json!({ "_timestamp": time + offset, "action": "nxdomain", "domain": name,
+            "reply": "NXDOMAIN" })
+    };
+    let mut rows = vec![
+        // Twice at the same time, and the name fails more than once.
+        query(MANY, "failed-0.example", 0),
+        query(MANY, "failed-0.example", 0),
+        missing("failed-0.example", 1000),
+        missing("failed-0.example", 2000),
+        query(FEW, "failed-0.example", 3000),
+        // Pi-hole's own computer.
+        query("127.0.0.1", "failed-0.example", 3000),
+        // Long before the name failed, so that lookup worked.
+        query(FEW, "failed-1.example", -MINUTE),
+        query(FEW, "x.failed-tunnel.example", 0),
+        query(FEW, "notfailed-tunnel.example", 0),
+        query(MANY, "failed-server.example", 0),
+        query(FEW, "failed-server.example", 0),
+    ];
+    // Not more than four, which is the limit in the test of `failed_lookups`.
+    for number in 1..=2 {
+        let name = format!("failed-{number}.example");
+        rows.push(query(MANY, &name, number));
+        rows.push(missing(&name, 1000));
+    }
+    logs.write("pihole", &rows).await.unwrap();
+    let unbound = |kind: &str, client: &str, name: &str, rcode: Option<&str>| {
+        json!({ "_timestamp": time + 1000, "log_type": kind, "client": client,
+            "domain": name, "qtype": "A", "qclass": "IN", "rcode": rcode })
+    };
+    let rows = [
+        unbound("query", DIRECT, "failed-server.example.", None),
+        unbound("reply", DIRECT, "failed-server.example.", Some("SERVFAIL")),
+        unbound("reply", PI_HOLE, "failed-server.example.", Some("SERVFAIL")),
+    ];
+    logs.write("unbound", &rows).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let file = |number: u8, query: &str, device: &str| RuleFile {
+        path: format!("Analytic Rules/{number}.yaml"),
+        text: json!({
+            "id": id(number), "name": format!("Rule {number}"), "description": "d",
+            "severity": "Medium", "queryPeriod": "1h", "query": query, "kind": "Scheduled",
+            "triggerOperator": "gt", "triggerThreshold": 0,
+            "entityMappings": [{ "entityType": "IP",
+                "fieldMappings": [{ "identifier": "Address", "columnName": device }] }],
+        })
+        .to_string(),
+    };
+    let failed = "_Im_Dns(starttime=ago(1h), responsecodename='NXDOMAIN')\n\
+        | where DnsQuery has_any ('failed')";
+    let files = [
+        file(
+            30,
+            &format!(
+                "{failed}\n| summarize Failed=count() by SrcIpAddr, bin(TimeGenerated, 10min)\n\
+                 | where Failed > 3\n| join kind=inner ({failed}\n\
+                 | summarize Names=makeset(DnsQuery) by SrcIpAddr) on SrcIpAddr\n\
+                 | extend Limit = 3\n| project-away SrcIpAddr1"
+            ),
+            "SrcIpAddr",
+        ),
+        file(
+            31,
+            "let words = dynamic(['failed-tunnel', 'b.example']);\n\
+             _Im_Dns(starttime=ago(1h))\n| where isnotempty(DnsQuery) and DnsQuery has_any (words)\n\
+             | summarize Times=sum(EventCount) by DnsQuery, SrcIpAddr, Dvc",
+            "SrcIpAddr",
+        ),
+        file(
+            32,
+            "let errors = dynamic(['NXDOMAIN', 'SERVFAIL']);\n_Im_Dns(starttime=ago(1h))\n\
+             | where EventResultDetails has_any (errors) and DnsQuery has_any ('failed')\n\
+             | summarize Clients=make_set(SrcIpAddr, 100) by DnsQuery, bin(TimeGenerated, 10min)\n\
+             | where array_length(Clients) >= 2\n| mv-expand Clients\n\
+             | extend Client = tostring(Clients), Part = strcat(split(DnsQuery, '.')[1], '!')\n\
+             | extend At = toint(indexof(DnsQuery, '.'))\n\
+             | extend Rest = iff(At != -1, substring(DnsQuery, At + 1), '')\n\
+             | summarize count() by Client, DnsQuery, Part, Rest, Limit = 2",
+            "Client",
+        ),
+    ];
+    let mut module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let range = TimeRange {
+        start: time - MINUTE,
+        end: time + MINUTE,
+    };
+    let allowed = vec![PI_HOLE.parse().unwrap()];
+    assert!(module.add_unbound(allowed, range).await.unwrap());
+    let (rules, skipped) = convert_sentinel("c", &files, module.converter());
+    assert_eq!(skipped, []);
+
+    let mut found = Vec::new();
+    for rule in &rules {
+        for row in module.search(rule, range, 100).await.unwrap() {
+            assert_eq!(row["source_stream"], "pihole, unbound");
+            let text = |name: &str| {
+                let value = row.get(name).and_then(|value| value.as_str());
+                value.unwrap_or("none").to_owned()
+            };
+            found.push([
+                rule.title.clone(),
+                text("device"),
+                text("target"),
+                text("detail"),
+            ]);
+        }
+    }
+    found.sort_unstable();
+    let shown: Vec<_> = found
+        .iter()
+        .map(|row| [0, 1, 2].map(|index| row[index].as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ["Rule 30", MANY, "none"],
+            ["Rule 31", FEW, "x.failed-tunnel.example"],
+            ["Rule 32", MANY, "failed-0.example"],
+            ["Rule 32", MANY, "failed-server.example"],
+            ["Rule 32", FEW, "failed-0.example"],
+            ["Rule 32", FEW, "failed-server.example"],
+            ["Rule 32", DIRECT, "failed-server.example"],
+        ]
+    );
+    let many = &found[0][3];
+    assert!(many.contains("Failed=4") && many.contains("failed-2.example"));
+    assert!(found[2][3].contains("Part=example! Rest=example Limit=2"));
 }
