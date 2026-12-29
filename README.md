@@ -38,13 +38,13 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 
 ## Detection
 
-`sentry-cli run` searches the `unifi` and `pihole` streams every 5 minutes. The model triages each case, and the result is stored in the `llm_triage` stream.
+`sentry-cli run` searches the `unifi`, `pihole` and `unbound` streams every 5 minutes. The `unbound` one is optional. The model triages each case, and the result is stored in the `llm_triage` stream.
 
 | Check | What it finds |
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
 | `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. |
-| `pihole_bypass` | Devices that send DNS to the internet on port 53 or 853 without using an allowed resolver. It only sees traffic that a UniFi firewall rule logs. |
+| `pihole_bypass` | Devices that don't use Pi-hole: they send DNS to the internet on port 53 or 853, or [ask Unbound directly](#devices-that-ask-unbound-directly). For the internet, it only sees traffic that a UniFi firewall rule logs. |
 
 For an attack from the internet, the review adds what the firewall blocked and allowed from the attacker's address, and the IPS alerts that name it.
 
@@ -58,7 +58,24 @@ OPENOBSERVE_USER=reader@example.com
 LOG_SENTRY_ALLOWED_RESOLVERS=192.168.1.2,192.168.1.3
 ```
 
-`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet, such as Pi-hole and Unbound. If your version of OpenObserve has roles, use an account that can only read `unifi` and `pihole` and write `llm_triage`. Git ignores `.env` and `secrets`.
+`LOG_SENTRY_ALLOWED_RESOLVERS` lists the devices that may send DNS to the internet or ask Unbound, such as Pi-hole and Unbound. If your version of OpenObserve has roles, use an account that can only read `unifi`, `pihole` and `unbound` and write `llm_triage`. Git ignores `.env` and `secrets`.
+
+### Devices that ask Unbound directly
+
+If Pi-hole forwards to Unbound, a device can skip Pi-hole's block lists by asking Unbound itself. `pihole_bypass` reports each device that does, with the names it looked up. It marks those that Pi-hole blocked for any device in the last day.
+
+This needs Unbound's own log of lookups in a stream called `unbound`, which its setting `log-queries: yes` turns on. log-sentry reads these fields:
+
+| Field | Contents |
+|---|---|
+| `log_type` | `query` for a lookup |
+| `client` | The address that asked |
+| `domain`, `qtype` | The name and the type of record |
+
+- **List Pi-hole's address:** Unbound sees every lookup that goes through Pi-hole as one from Pi-hole. If its address, as Unbound logs it, is not in `LOG_SENTRY_ALLOWED_RESOLVERS`, all of them are reported. With Docker, that address can be the one of a Docker network.
+- **Rules and lists too:** the DNS rules and the lists of known bad domains also check these lookups if the `rules` service has `LOG_SENTRY_ALLOWED_RESOLVERS`. It looks for the stream when it starts, so restart it after you add Unbound, and run `rules update`.
+- **Not seen:** a device that finds an address without your resolvers, such as with DNS over HTTPS, or that already knows it.
+- **Other checks only read Pi-hole:** the lookups that `ips_alert` and `sigma_match` add to a case leave out those sent straight to Unbound.
 
 ## Sigma rules
 
@@ -129,13 +146,13 @@ The `rules` service downloads these lists once a day and compares them with your
 | `cins` | [CINS Army](https://cinsscore.com/) by Sentinel IPS: addresses that recently scanned or attacked others | Firewall logs | Medium |
 | `emerging-threats` | [Block list](https://rules.emergingthreats.net/) by Proofpoint Emerging Threats: a bundle that includes Spamhaus and DShield | Firewall logs | High |
 | `firehol` | [Level 1](https://iplists.firehol.org/?ipset=firehol_level1) by FireHOL: a bundle that includes Spamhaus and DShield | Firewall logs | High |
-| `hagezi` | [Threat intelligence feeds, medium](https://github.com/hagezi/dns-blocklists) by HaGeZi: domains for malware, scams and phishing | Pi-hole logs | Medium |
+| `hagezi` | [Threat intelligence feeds, medium](https://github.com/hagezi/dns-blocklists) by HaGeZi: domains for malware, scams and phishing | Pi-hole logs, and lookups that skip it | Medium |
 
 - **Reported:** connections with a listed address that the firewall allowed, in either direction, and lookups of a listed domain or a name under it. A device that tried to reach a listed address and was blocked is always medium.
 - **Left out:** blocked attempts from the internet, because those happen all the time.
 - **One match for each connection**, even if several lists agree. It is named after the first list in the table, and the field `lists` in `sigma_alerts` has all of them.
 - **What the firewall has to log:** log-sentry only sees connections that a UniFi rule logs. To find a device that reaches a listed address, turn on logging for the rule that allows its internet traffic. Do the same for incoming traffic that you allow, such as port forwards. Domains need no firewall logging.
-- **Long lists cost little:** the lists never become part of a search. OpenObserve gets one search of the firewall logs and one of the Pi-hole logs an hour, whatever the length of the lists, and your firewall is not involved.
+- **Long lists cost little:** the lists never become part of a search. OpenObserve gets one search of each kind of log an hour, whatever the length of the lists, and your firewall is not involved.
 - **Home networks:** FireHOL's list also has private and reserved addresses, because it is meant for the outside of a router. log-sentry leaves those out.
 - **Pi-hole may have blocked it:** a lookup is reported even if Pi-hole did not answer it, because the device still tried.
 
@@ -406,7 +423,7 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli control audit` | Records once an hour what the firewall should block, without changing it. `--once` runs it once. |
 | `sentry-cli replay` | Tests the installed rules with real traffic. See [Test the rules](#test-the-rules). |
 | `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
-| `sentry-cli eval` | Tests the model on 20 labelled cases and reports false positives and misses. |
+| `sentry-cli eval` | Tests the model on 22 labelled cases and reports false positives and misses. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
 
@@ -420,7 +437,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_URL`, `OPENOBSERVE_USER` | none, needed by `run` and `control audit` |
 | `OPENOBSERVE_PASSWORD_FILE` or `OPENOBSERVE_PASSWORD` | none, needed by `run` and `control audit` |
 | `OPENOBSERVE_ORG` | `default` |
-| `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run` |
+| `LOG_SENTRY_ALLOWED_RESOLVERS` | none, needed by `run`. `rules` uses it for logs of Unbound |
 | `UNIFI_URL` | none, needed by `control` |
 | `UNIFI_API_KEY_FILE` or `UNIFI_API_KEY` | none, needed by `control` |
 | `UNIFI_CERT_SHA256` | none, needed if the system does not trust the gateway's certificate |

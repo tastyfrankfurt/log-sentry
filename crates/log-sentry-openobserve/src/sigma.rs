@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, net::IpAddr};
 
 use log_sentry_detection::{
     Counting, Details, INTERVAL_MINUTES, RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
@@ -13,7 +13,7 @@ use rsigma_parser::{Detection, LogSource, SigmaString, SigmaValue};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::sql::Param;
+use crate::sql::{Param, render};
 
 /// How the fields in Sigma rules are named in each stream. A rule that uses any
 /// other field is skipped. Add a field only after checking it in real logs.
@@ -35,6 +35,16 @@ const ACTIONS: [&str; 2] = ["allowed", "denied"];
 /// In microseconds, like the times in OpenObserve.
 const MINUTE: i64 = 60 * 1_000_000;
 const FIREWALL_EVENTS: &str = include_str!("../sql/firewall_events.sql");
+/// Where lookups come from if there are logs of Unbound too.
+pub(crate) const LOOKUP_STREAMS: &str = "pihole, unbound";
+const DIRECT_LOOKUPS: &str = include_str!("../sql/direct_lookups.sql");
+/// The part of a search for lookups that comes just before the rule's own
+/// condition. The one with a bracket is for lookups from two streams.
+pub(crate) const LOOKUP_ENDS: [&str; 2] = [
+    "FROM \"pihole\" WHERE action = 'query' AND ",
+    ") WHERE action = 'query' AND ",
+];
+
 #[derive(Debug, Error)]
 pub enum ConvertError {
     #[error("the field names cannot be used: {0}")]
@@ -44,6 +54,22 @@ pub enum ConvertError {
 /// The search in `firewall_events.sql`.
 pub(crate) fn firewall_events() -> String {
     one_line(FIREWALL_EVENTS).replace("{{dropped}}", &Param::DroppedPattern.to_string())
+}
+
+/// The search in `direct_lookups.sql`. `allowed` has the address of Pi-hole.
+pub(crate) fn direct_lookups(allowed: &[IpAddr]) -> String {
+    let sql = render(DIRECT_LOOKUPS, &[("allowed", Param::Addresses(allowed))]);
+    one_line(&sql)
+}
+
+/// The lookups in Pi-hole, together with those sent straight to Unbound.
+fn all_lookups(allowed: &[IpAddr]) -> String {
+    format!(
+        "(SELECT _timestamp, action, client, domain, qtype FROM {} UNION ALL {}) \
+         WHERE action = 'query'",
+        Stream::Pihole.source(),
+        direct_lookups(allowed)
+    )
 }
 
 /// A search without its comments and line breaks.
@@ -130,6 +156,19 @@ impl SqlConverter {
             ],
         })
     }
+
+    /// Makes the rules for DNS also look at lookups that devices sent straight
+    /// to Unbound. Its stream has to exist, or none of these rules would run.
+    #[must_use]
+    pub fn with_unbound(mut self, allowed: &[IpAddr]) -> Self {
+        for converter in &mut self.streams {
+            if converter.stream == Stream::Pihole {
+                converter.source = all_lookups(allowed);
+                converter.label = LOOKUP_STREAMS;
+            }
+        }
+        self
+    }
 }
 
 impl RuleConverter for SqlConverter {
@@ -160,6 +199,10 @@ impl RuleConverter for SqlConverter {
 #[derive(Debug, Clone)]
 struct StreamConverter {
     stream: Stream,
+    /// The rows that the rules look at, see [`Stream::source`].
+    source: String,
+    /// Where a match says that it comes from.
+    label: &'static str,
     pipeline: Pipeline,
 }
 
@@ -176,7 +219,12 @@ impl StreamConverter {
         });
         let pipeline = parse_pipeline(&pipeline.to_string())
             .map_err(|error| ConvertError::Fields(error.to_string()))?;
-        Ok(Self { stream, pipeline })
+        Ok(Self {
+            stream,
+            source: stream.source(),
+            label: stream.name(),
+            pipeline,
+        })
     }
 
     fn convert(&self, request: &SigmaRequest<'_>) -> Result<SigmaSearch, String> {
@@ -204,7 +252,7 @@ impl StreamConverter {
             return Err("gives no search".into());
         }
         let condition = conditions.join(" OR ");
-        let constants = constants(request.details, self.stream.name());
+        let constants = constants(request.details, self.label);
         let search = match request.counting {
             None => self.sql(&constants, &condition),
             Some(counting) => {
@@ -241,7 +289,7 @@ impl StreamConverter {
 
     fn sql(&self, constants: &str, condition: &str) -> String {
         let [device, target, detail] = self.stream.columns();
-        let source = self.stream.source();
+        let source = &self.source;
         format!(
             "SELECT max(_timestamp) AS _timestamp, max(_timestamp) AS last_seen, \
              min(_timestamp) AS first_seen, \
@@ -280,7 +328,7 @@ impl StreamConverter {
         }
         let what = string_literal(&format!(" {what} in {minutes} min"));
         let more_than = counting.more_than;
-        let source = self.stream.source();
+        let source = &self.source;
         Ok(format!(
             "SELECT max(last_seen) AS _timestamp, max(last_seen) AS last_seen, \
              min(first_seen) AS first_seen, \

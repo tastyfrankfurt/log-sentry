@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use log_sentry_detection::{Activity, Count, Counted, Origin, Rule, Trigger};
 
-use crate::sigma::Stream;
+use crate::sigma::{LOOKUP_ENDS, Stream};
 
 /// Names under `.test` are never on the internet.
 const TEST_NAME: &str = "log-sentry-replay.test";
@@ -21,11 +21,13 @@ pub fn trigger(rule: &Rule) -> Result<Trigger, String> {
     if rule.origin != Origin::Sigma {
         return Err("only the search of a Sigma rule can be read".into());
     }
-    let (stream, rest) = [Stream::Pihole, Stream::Unifi]
+    let firewall = format!("FROM {} AND ", Stream::Unifi.source());
+    let (stream, rest) = LOOKUP_ENDS
         .into_iter()
-        .find_map(|stream| {
-            let start = format!("FROM {} AND ", stream.source());
-            let (_, rest) = rule.search.split_once(&start)?;
+        .map(|end| (Stream::Pihole, end))
+        .chain([(Stream::Unifi, firewall.as_str())])
+        .find_map(|(stream, end)| {
+            let (_, rest) = rule.search.split_once(end)?;
             Some((stream, rest))
         })
         .ok_or("its search has an unknown form")?;
@@ -597,6 +599,33 @@ mod tests {
                 blocked: false
             }
         );
+    }
+
+    /// A test of the rule is a lookup in Pi-hole, whichever logs it reads.
+    #[test]
+    fn reads_a_rule_that_also_looks_at_unbound() {
+        let search = |converter: &SqlConverter| {
+            let text = "title: T\nid: 00000000-0000-4000-8000-000000000001\nstatus: test\n\
+                        author: A\nlevel: high\nlogsource:\n    category: dns\ndetection:\n    \
+                        a:\n        query|endswith: '.bad.example'\n    condition: a\n";
+            let archive = Archive {
+                commit: "c".into(),
+                files: vec![RuleFile {
+                    path: "rules/1.yml".into(),
+                    text: text.into(),
+                }],
+            };
+            convert(&archive, converter).rules.remove(0)
+        };
+        let converter = SqlConverter::new().unwrap();
+        let alone = search(&converter);
+        let both = search(&converter.with_unbound(&["192.168.1.2".parse().unwrap()]));
+        assert!(!alone.search.contains("unbound"));
+        assert!(
+            both.search
+                .contains("client NOT IN ('127.0.0.1', '::1', '192.168.1.2')")
+        );
+        assert_eq!(trigger(&both).unwrap(), trigger(&alone).unwrap());
     }
 
     #[test]

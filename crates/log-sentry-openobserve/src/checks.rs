@@ -1,14 +1,17 @@
 //! The searches for the basic checks.
 
-use std::net::IpAddr;
+use std::{collections::BTreeSet, net::IpAddr};
 
-use log_sentry_detection::{CheckLogs, DnsSender, Found, IntrusionAlert, Mac, ModuleFuture};
+use log_sentry_detection::{
+    CheckLogs, DirectLookup, DnsSender, Found, IntrusionAlert, Mac, ModuleFuture,
+};
 use sentry_core::TimeRange;
 use serde::Deserialize;
 
 use crate::{
     OpenObserveClient, SearchError, cef,
     client::Message,
+    sigma::direct_lookups,
     sql::{Param, render},
 };
 
@@ -17,6 +20,12 @@ const ADDRESSES_SQL: &str = include_str!("../sql/device_addresses.sql");
 const SENDERS_SQL: &str = include_str!("../sql/bypass_devices.sql");
 const SENT_SQL: &str = include_str!("../sql/bypass_lines.sql");
 
+const DIRECT_SQL: &str = include_str!("../sql/direct_devices.sql");
+const BLOCKED_NAMES_SQL: &str = include_str!("../sql/blocked_names.sql");
+
+/// How long before the lookups Pi-hole can have blocked the same name.
+const BLOCKED_LOOKBACK: i64 = 24 * 60 * 60 * 1_000_000;
+const MAX_BLOCKED_NAMES: usize = 10_000;
 const SIGNATURE: &str = "UNIFIipsSignatureId";
 const ADDRESS_FIELDS: [&str; 4] = ["src", "UNIFIsrcClientIp", "dst", "UNIFIdstClientIp"];
 const MAC_FIELDS: [&str; 2] = ["UNIFIsrcClientMac", "UNIFIdstClientMac"];
@@ -41,6 +50,20 @@ struct AddressRow {
 struct SenderRow {
     src_ip: IpAddr,
     last_seen: i64,
+}
+
+#[derive(Deserialize)]
+struct DirectRow {
+    device: IpAddr,
+    domain: String,
+    qtype: String,
+    queries: u64,
+    last_seen: i64,
+}
+
+#[derive(Deserialize)]
+struct NameRow {
+    domain: String,
 }
 
 /// Reads a UniFi alert, which is CEF text.
@@ -74,6 +97,22 @@ impl OpenObserveClient {
             truncated: found.truncated,
             rows: found.parse()?.into_iter().map(read).collect(),
         })
+    }
+
+    /// The names that Pi-hole blocked up to the end of `range`, in lower case.
+    async fn blocked_names(&self, range: TimeRange) -> Result<BTreeSet<String>, SearchError> {
+        let range = TimeRange {
+            start: range.start.saturating_sub(BLOCKED_LOOKBACK),
+            end: range.end,
+        };
+        let sql = render(BLOCKED_NAMES_SQL, &[]);
+        match self.rows::<NameRow>(&sql, range, MAX_BLOCKED_NAMES).await {
+            Err(error) if error.is_missing_stream() => Ok(BTreeSet::new()),
+            rows => Ok(rows?
+                .into_iter()
+                .map(|row| row.domain.to_ascii_lowercase())
+                .collect()),
+        }
     }
 }
 
@@ -145,6 +184,47 @@ impl CheckLogs for OpenObserveClient {
             );
             let rows: Vec<Message> = self.rows(&sql, range, limit).await?;
             Ok(rows.into_iter().map(|row| row.message).collect())
+        })
+    }
+
+    fn direct_lookups<'a>(
+        &'a self,
+        allowed: &'a [IpAddr],
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'a, Found<DirectLookup>> {
+        Box::pin(async move {
+            let sql = render(DIRECT_SQL, &[("private", Param::PrivatePattern)])
+                .replace("{{lookups}}", &direct_lookups(allowed));
+            let found = match self.search(&sql, range, limit).await {
+                // Not everyone has Unbound.
+                Err(error) if error.is_missing_stream() => {
+                    return Ok(Found {
+                        rows: Vec::new(),
+                        truncated: false,
+                    });
+                }
+                found => found?,
+            };
+            let truncated = found.truncated;
+            let rows: Vec<DirectRow> = found.parse()?;
+            let blocked = if rows.is_empty() {
+                BTreeSet::new()
+            } else {
+                self.blocked_names(range).await?
+            };
+            let rows = rows
+                .into_iter()
+                .map(|row| DirectLookup {
+                    blocked: blocked.contains(&row.domain.to_ascii_lowercase()),
+                    device: row.device,
+                    domain: row.domain,
+                    qtype: row.qtype,
+                    queries: row.queries,
+                    last_seen: row.last_seen,
+                })
+                .collect();
+            Ok(Found { rows, truncated })
         })
     }
 }

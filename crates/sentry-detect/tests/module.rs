@@ -8,8 +8,8 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Allowed, Blocked, CheckLogs, Contact, DnsSender, Found, IntrusionAlert, Mac, ModuleFuture,
-    NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
+    Allowed, Blocked, CheckLogs, Contact, DirectLookup, DnsSender, Found, IntrusionAlert, Mac,
+    ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };
 use sentry_core::{Case, TimeRange};
 use sentry_detect::{Detector, IpsAlert, PiholeBypass, SigmaMatch};
@@ -180,6 +180,37 @@ impl CheckLogs for Memory {
     fn sent_dns(&self, device: IpAddr, _: TimeRange, _: usize) -> ModuleFuture<'_, Vec<String>> {
         Box::pin(async move { Ok(vec![format!("{device} sent\nDNS")]) })
     }
+
+    fn direct_lookups<'a>(
+        &'a self,
+        allowed: &'a [IpAddr],
+        _: TimeRange,
+        _: usize,
+    ) -> ModuleFuture<'a, Found<DirectLookup>> {
+        let row = |device: &str, domain: &str, queries, last_seen, blocked| DirectLookup {
+            device: device.parse().unwrap(),
+            domain: domain.into(),
+            qtype: "A".into(),
+            queries,
+            last_seen,
+            blocked,
+        };
+        let rows = [
+            row(OTHER, "often.example", 9, TIME - 1, false),
+            row(HOME, "filter.example", 1, TIME, false),
+            row(OTHER, "ads.example\npihole=", 1, TIME, true),
+        ];
+        let rows = rows
+            .into_iter()
+            .filter(|row| !allowed.contains(&row.device))
+            .collect();
+        Box::pin(async {
+            Ok(Found {
+                rows,
+                truncated: false,
+            })
+        })
+    }
 }
 
 /// The finished case, and the addresses whose activity was asked for.
@@ -256,7 +287,18 @@ async fn the_checks_only_need_the_module() {
     let allowed = vec![HOME.parse().unwrap()];
     let bypass = PiholeBypass::new(memory(), allowed);
     let cases = bypass.detect(RANGE).await.unwrap();
-    assert_eq!(cases.len(), 1);
+    assert_eq!(cases.len(), 2);
     assert_eq!(cases[0].key, OTHER);
     assert_eq!(cases[0].lines, ["192.168.1.30 sent\\nDNS"]);
+    assert_eq!(cases[1].key, "192.168.1.30 direct");
+    assert_eq!(cases[1].device, OTHER.parse().ok());
+    assert_eq!(cases[1].last_seen, TIME);
+    assert_eq!(
+        cases[1].lines,
+        [
+            "direct dns client=192.168.1.30 type=A queries=1 pihole=blocks_this_name \
+             domain=ads.example\\npihole=",
+            "direct dns client=192.168.1.30 type=A queries=9 domain=often.example",
+        ]
+    );
 }
