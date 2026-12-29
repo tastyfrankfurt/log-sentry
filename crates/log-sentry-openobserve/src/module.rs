@@ -1,7 +1,9 @@
+use std::net::IpAddr;
+
 use crate::{OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError};
 use log_sentry_detection::{
-    Connections, DetectionModule, INTERVAL_MINUTES, Lookups, Match, ModuleError, ModuleFuture,
-    Origin, Rule, RuleConverter,
+    Connections, DetectionModule, INTERVAL_MINUTES, Lookup, Lookups, Match, ModuleError,
+    ModuleFuture, Origin, Rule, RuleConverter,
 };
 use reqwest::StatusCode;
 use rsigma_convert::backends::postgres::string_literal;
@@ -17,7 +19,7 @@ use crate::{
     ConvertError, SqlConverter,
     pipelines::Pipelines,
     sentinel::PRIVATE,
-    sigma::{Stream, firewall_events, one_line},
+    sigma::{LOOKUP_STREAMS, Stream, direct_lookups, firewall_events, one_line},
 };
 
 /// Where OpenObserve stores the matches.
@@ -39,6 +41,8 @@ pub struct OpenObserve {
     pub(crate) logs: OpenObserveClient,
     pub(crate) pipelines: Pipelines,
     converter: SqlConverter,
+    /// Set if there are logs of Unbound: the resolvers that may ask it.
+    unbound: Option<Vec<IpAddr>>,
 }
 
 impl OpenObserve {
@@ -51,7 +55,36 @@ impl OpenObserve {
             logs: OpenObserveClient::new(config, options)?,
             pipelines: Pipelines::new(config, retry)?,
             converter: SqlConverter::new()?,
+            unbound: None,
         })
+    }
+
+    /// Also looks at what devices asked Unbound without going through Pi-hole,
+    /// if there are such logs. `allowed` has Pi-hole's address, and `range` is
+    /// where to look for the logs. Returns whether there are any.
+    pub async fn add_unbound(
+        &mut self,
+        allowed: Vec<IpAddr>,
+        range: TimeRange,
+    ) -> Result<bool, SearchError> {
+        match self.logs.search(&direct_lookups(&allowed), range, 1).await {
+            Err(error) if error.is_missing_stream() => return Ok(false),
+            found => found?,
+        };
+        // A search in two streams fails if one of them is missing.
+        match self.logs.search(&Self::lookups_in_pihole(), range, 1).await {
+            Err(error) if error.is_missing_stream() => {}
+            found => {
+                found?;
+                self.converter = self.converter.clone().with_unbound(&allowed);
+            }
+        }
+        self.unbound = Some(allowed);
+        Ok(true)
+    }
+
+    fn lookups_in_pihole() -> String {
+        one_line(LOOKUPS_SQL).replace("{{lookups}}", &Stream::Pihole.source())
     }
 
     /// The rows, and whether there were more than the limit allowed.
@@ -145,11 +178,23 @@ impl DetectionModule for OpenObserve {
 
     fn lookups(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Lookups> {
         Box::pin(async move {
-            let (rows, truncated) = self.rows(&one_line(LOOKUPS_SQL), range, limit).await?;
+            let (mut rows, mut truncated) =
+                self.rows(&Self::lookups_in_pihole(), range, limit).await?;
+            let mut source_stream = Stream::Pihole.name();
+            if let Some(allowed) = &self.unbound {
+                let direct = format!("({})", direct_lookups(allowed));
+                let sql = one_line(LOOKUPS_SQL).replace("{{lookups}}", &direct);
+                let (more, cut) = self.rows::<Lookup>(&sql, range, limit).await?;
+                // Those without a filter come first, in case there are too many.
+                rows.splice(0..0, more);
+                truncated |= cut || rows.len() > limit;
+                rows.truncate(limit);
+                source_stream = LOOKUP_STREAMS;
+            }
             Ok(Lookups {
                 rows,
                 truncated,
-                source_stream: Stream::Pihole.name(),
+                source_stream,
             })
         })
     }

@@ -3,7 +3,6 @@
 SELECT
     client, domain,
     count(*) AS times, min(_timestamp) AS first_seen, max(_timestamp) AS last_seen
-FROM "pihole"
-WHERE action = 'query'
+FROM {{lookups}}
 GROUP BY client, domain
 ORDER BY times DESC, client, domain

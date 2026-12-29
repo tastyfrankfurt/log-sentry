@@ -40,7 +40,7 @@ flowchart TB
     replay <-->|"checks the matches,<br/>writes test records"| oo
 ```
 
-log-sentry does not collect logs. Something else has to send UniFi's logs to the `unifi` stream and Pi-hole's to the `pihole` stream.
+log-sentry does not collect logs. Something else has to send UniFi's logs to the `unifi` stream and Pi-hole's to the `pihole` stream. Unbound's logs, in the `unbound` stream, are optional.
 
 | Service | Compose profile | How often it works |
 |---|---|---|

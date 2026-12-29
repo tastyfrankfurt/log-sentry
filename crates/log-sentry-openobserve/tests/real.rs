@@ -8,9 +8,9 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Archive, Blocked, DetectionModule, Direction, Domain, ModuleError, Origin, ReplayLogs,
-    ReviewLogs, Rule, RuleFile, RuleStatus, Target, TestRecord, TestResult, Traffic, convert,
-    convert_sentinel,
+    Archive, Blocked, CheckLogs, DetectionModule, Direction, Domain, ModuleError, Origin,
+    ReplayLogs, ReviewLogs, Rule, RuleFile, RuleStatus, Target, TestRecord, TestResult, Traffic,
+    convert, convert_sentinel,
 };
 use log_sentry_openobserve::{
     Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
@@ -383,4 +383,110 @@ async fn a_replay_reads_and_writes_a_real_openobserve() {
             .iter()
             .any(|test| test.rule_id == "replayed" && test.device == TESTER)
     );
+}
+
+/// What devices ask Unbound without Pi-hole, in the check, a rule, its pipeline
+/// and the lookups for the lists.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn lookups_that_skip_pi_hole_are_found() {
+    const SKIPS: &str = "192.168.7.5";
+    const PI_HOLE: &str = "192.168.7.6";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let time = now - 5 * MINUTE;
+
+    let direct = |client: &str, name: &str| {
+        json!({ "_timestamp": time, "log_type": "query", "client": client,
+            "domain": name, "qtype": "A", "qclass": "IN" })
+    };
+    let mut answer = direct(SKIPS, "answer.example.");
+    answer["log_type"] = "reply".into();
+    let rows = [
+        direct(SKIPS, "Direct-Ads.example."),
+        direct(SKIPS, "direct-other.example."),
+        direct(PI_HOLE, "direct-filtered.example."),
+        direct("127.0.0.1", "direct-health.example."),
+        answer,
+    ];
+    logs.write("unbound", &rows).await.unwrap();
+    let rows = [
+        // Hours before the lookup, and for another device.
+        json!({ "_timestamp": time - 3 * HOUR, "action": "blocked",
+            "domain": "direct-ads.example" }),
+        json!({ "_timestamp": time, "action": "query", "client": DEVICE,
+            "domain": "direct-filtered.example", "qtype": "A" }),
+    ];
+    logs.write("pihole", &rows).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let range = TimeRange {
+        start: time - MINUTE,
+        end: now,
+    };
+    let allowed = vec![PI_HOLE.parse().unwrap()];
+    let found = logs.direct_lookups(&allowed, range, 10).await.unwrap().rows;
+    // Something else can have written more to the same OpenObserve.
+    let found: Vec<_> = found
+        .iter()
+        .filter(|row| row.device.to_string().starts_with("192.168.7."))
+        .map(|row| (row.device.to_string(), row.domain.as_str(), row.blocked))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (SKIPS.to_owned(), "Direct-Ads.example", true),
+            (SKIPS.to_owned(), "direct-other.example", false),
+        ]
+    );
+
+    let mut module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    assert!(module.add_unbound(allowed, range).await.unwrap());
+    let archive = Archive {
+        commit: "c".into(),
+        files: vec![
+            sigma(
+                6,
+                "dns",
+                "  selection:\n    query|startswith: direct-\n  condition: selection\n",
+            ),
+            sigma(
+                7,
+                "dns",
+                "  selection:\n    query|startswith: direct-\n  timeframe: 1h\n  \
+                 condition: selection | count() by src_ip > 1\n",
+            ),
+        ],
+    };
+    let rules = convert(&archive, module.converter()).rules;
+    let mut found: Vec<_> = module
+        .search(&rules[0], range, 10)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| format!("{} {}", row["device"], row["target"]))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            format!("\"{DEVICE}\" \"direct-filtered.example\""),
+            format!("\"{SKIPS}\" \"Direct-Ads.example\""),
+            format!("\"{SKIPS}\" \"direct-other.example\""),
+        ]
+    );
+    let counted = module.search(&rules[1], range, 10).await.unwrap();
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0]["device"], SKIPS);
+    assert_eq!(counted[0]["source_stream"], "pihole, unbound");
+
+    let lookups = module.lookups(range, 1000).await.unwrap();
+    let names: Vec<_> = lookups
+        .rows
+        .iter()
+        .filter(|row| row.client.as_deref() == Some(SKIPS))
+        .map(|row| row.domain.as_deref().unwrap())
+        .collect();
+    assert_eq!(names, ["Direct-Ads.example", "direct-other.example"]);
 }

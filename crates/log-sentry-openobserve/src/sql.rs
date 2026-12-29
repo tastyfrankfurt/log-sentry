@@ -73,6 +73,9 @@ mod tests {
         for sql in [
             include_str!("../sql/bypass_devices.sql"),
             include_str!("../sql/bypass_lines.sql"),
+            include_str!("../sql/blocked_names.sql"),
+            include_str!("../sql/direct_devices.sql"),
+            include_str!("../sql/direct_lookups.sql"),
             include_str!("../sql/device_addresses.sql"),
             include_str!("../sql/device_blocked.sql"),
             include_str!("../sql/device_dns.sql"),

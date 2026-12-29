@@ -6,7 +6,7 @@
 
 | Stream | Written by | Read by |
 |---|---|---|
-| `unifi`, `pihole` | Your log setup | `detect`, `rules`, `replay`, the pipelines |
+| `unifi`, `pihole`, `unbound` | Your log setup | `detect`, `rules`, `replay`, the pipelines |
 | `sigma_alerts` | The pipelines, `rules` | `detect`, `control`, `replay` |
 | `llm_triage` | `detect` | You |
 | `log_sentry_control` | `control` | You |

@@ -54,6 +54,8 @@ flowchart TB
     subgraph bypass["pihole_bypass"]
         b1["DNS to the internet<br/>on port 53 or 853"] --> b2["Leave out the<br/>allowed resolvers"]
         b2 --> b3["Add the firewall's<br/>log lines"]
+        b4["Lookups in unbound"] --> b5["Leave out the<br/>allowed resolvers"]
+        b5 --> b6["Mark the names that<br/>Pi-hole blocks"]
     end
     subgraph sigma["sigma_match"]
         s1["Matches in sigma_alerts"] --> s2["Leave out matches<br/>that a replay caused"]
@@ -62,6 +64,7 @@ flowchart TB
     end
     i3 --> case["Case<br/>at most 50 log lines go to the model"]
     b3 --> case
+    b6 --> case
     s4 --> case
 ```
 

@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use log_sentry_detection::CheckLogs;
 use log_sentry_openobserve::{
-    Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError,
+    Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions, SearchError,
 };
 use sentry_core::{
     TimeRange,
@@ -163,4 +164,25 @@ async fn writes_rows_and_notices_rejected_ones() {
             .await;
         assert_eq!(result.is_ok(), accepted);
     }
+}
+
+/// Most people have no Unbound, and that must not stop anything.
+#[tokio::test]
+async fn works_without_logs_of_unbound() {
+    let server = MockServer::start().await;
+    let missing = json!({ "code": 20002, "message": "Search stream not found: unbound" });
+    answer(
+        &server,
+        ResponseTemplate::new(404).set_body_json(missing),
+        2,
+    )
+    .await;
+
+    let found = client(&server.uri())
+        .direct_lookups(&[], RANGE, 10)
+        .await
+        .unwrap();
+    assert!(found.rows.is_empty() && !found.truncated);
+    let mut module = OpenObserve::new(&config(&server.uri()), RetryPolicy::default()).unwrap();
+    assert!(!module.add_unbound(Vec::new(), RANGE).await.unwrap());
 }

@@ -1,5 +1,6 @@
 use std::{
     io::Write,
+    net::IpAddr,
     path::Path,
     process::ExitCode,
     sync::Arc,
@@ -14,6 +15,7 @@ use log_sentry_detection::{
 };
 use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
 use log_sentry_openobserve::{Credentials, OpenObserveConfig};
+use sentry_core::TimeRange;
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
@@ -69,6 +71,11 @@ pub struct RulesArgs {
         default_value = "dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses"
     )]
     lists: String,
+    /// Resolvers that may ask Unbound, such as Pi-hole, separated by commas.
+    /// If there are logs of Unbound, the rules and lists also look at what other
+    /// devices asked it. Empty to leave that out
+    #[arg(long, env = "LOG_SENTRY_ALLOWED_RESOLVERS", default_value = "")]
+    allowed_resolvers: String,
     #[command(subcommand)]
     command: RulesCommand,
 }
@@ -112,8 +119,15 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         sentinel: args.sentinel.then(Sentinel::default),
     };
     let options = UpdaterOptions::default();
-    let module: Arc<dyn DetectionModule> =
-        Arc::new(OpenObserve::new(&config, options.retry.clone())?);
+    let mut module = OpenObserve::new(&config, options.retry.clone())?;
+    // The other commands use the searches that are already installed.
+    if let RulesCommand::Update { watch, .. } = args.command {
+        let resolvers = addresses(&args.allowed_resolvers)?;
+        if !resolvers.is_empty() {
+            add_unbound(&mut module, &resolvers, watch).await?;
+        }
+    }
+    let module: Arc<dyn DetectionModule> = Arc::new(module);
     let updater = Updater::new(sources, Arc::clone(&module), options, state_dir);
 
     let lists = chosen_lists(args.spamhaus, &args.lists)?;
@@ -160,6 +174,47 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn addresses(list: &str) -> anyhow::Result<Vec<IpAddr>> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            text.parse()
+                .with_context(|| format!("{text} in the allowed resolvers is not an address"))
+        })
+        .collect()
+}
+
+/// Looks for logs of Unbound. With `keep_trying`, it waits until OpenObserve
+/// answers, because the two can start at the same time.
+async fn add_unbound(
+    module: &mut OpenObserve,
+    resolvers: &[IpAddr],
+    keep_trying: bool,
+) -> anyhow::Result<()> {
+    loop {
+        let end = now()?;
+        let range = TimeRange {
+            start: end.saturating_sub(7 * 24 * HOUR_MICROS),
+            end,
+        };
+        match module.add_unbound(resolvers.to_vec(), range).await {
+            Ok(found) => {
+                info!(found, "looked for logs of Unbound");
+                return Ok(());
+            }
+            Err(problem) if keep_trying => {
+                error!(
+                    error = format!("{:#}", anyhow::Error::from(problem)),
+                    "could not look for logs of Unbound, will try again in a minute"
+                );
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Err(problem) => return Err(problem).context("could not look for logs of Unbound"),
+        }
+    }
 }
 
 /// Updates once a week and checks Microsoft's rules once a day, also across

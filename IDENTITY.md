@@ -46,7 +46,7 @@ log-sentry/
 
 | System | Role |
 |---|---|
-| OpenObserve | Holds the `unifi` and `pihole` logs, runs the rules, stores the results |
+| OpenObserve | Holds the `unifi`, `pihole` and `unbound` logs, runs the rules, stores the results |
 | Ollama-compatible server | Runs the triage model |
 | UniFi gateway | Read by `sentry-cli control` |
 | Sigma, Microsoft Sentinel, public block lists | Downloaded rules and lists |

@@ -24,6 +24,10 @@
   {"name": "phone uses private DNS", "threat": false, "detector": "pihole_bypass", "lines": [
     "[LAN_WAN-A-1] DESCR=\"Allow internet\" IN=br0 OUT=eth8 SRC=192.168.1.23 DST=1.1.1.1 LEN=60 TTL=63 PROTO=TCP SPT=41200 DPT=853 SYN",
     "[LAN_WAN-A-1] DESCR=\"Allow internet\" IN=br0 OUT=eth8 SRC=192.168.1.23 DST=1.0.0.1 LEN=60 TTL=63 PROTO=TCP SPT=41202 DPT=853 SYN"]},
+  {"name": "computer asks the home resolver directly", "threat": false, "detector": "pihole_bypass", "lines": [
+    "direct dns client=192.168.1.24 type=A queries=2 pihole=blocks_this_name domain=ads.shop.example",
+    "direct dns client=192.168.1.24 type=A queries=6 domain=www.wikipedia.org",
+    "direct dns client=192.168.1.24 type=AAAA queries=6 domain=www.wikipedia.org"]},
   {"name": "one stray query to a well-known resolver", "threat": false, "detector": "pihole_bypass", "lines": [
     "[LAN_WAN-A-1] DESCR=\"Allow internet\" IN=br0 OUT=eth8 SRC=192.168.1.33 DST=9.9.9.9 LEN=58 TTL=63 PROTO=UDP SPT=52011 DPT=53 LEN=38"]},
   {"name": "reputation alert for an inbound scan that was blocked", "threat": false, "detector": "ips_alert", "lines": [
@@ -55,6 +59,10 @@
     "[IOT_WAN-A-1] DESCR=\"Allow internet\" IN=br4 OUT=eth8 SRC=192.168.4.80 DST=203.0.113.5 LEN=249 TTL=63 PROTO=UDP SPT=33002 DPT=53 LEN=229",
     "[IOT_WAN-A-1] DESCR=\"Allow internet\" IN=br4 OUT=eth8 SRC=192.168.4.80 DST=203.0.113.5 LEN=252 TTL=63 PROTO=UDP SPT=33003 DPT=53 LEN=232",
     "[IOT_WAN-A-1] DESCR=\"Allow internet\" IN=br4 OUT=eth8 SRC=192.168.4.80 DST=203.0.113.5 LEN=250 TTL=63 PROTO=UDP SPT=33004 DPT=53 LEN=230"]},
+  {"name": "camera tunnels through the home resolver", "threat": true, "detector": "pihole_bypass", "lines": [
+    "direct dns client=192.168.4.82 type=TXT queries=1 domain=4d5a90000300000004000000ffff0000b8.t1.exfil-zone.example",
+    "direct dns client=192.168.4.82 type=TXT queries=1 domain=00000040000000000000000000000000000.t1.exfil-zone.example",
+    "direct dns client=192.168.4.82 type=TXT queries=1 domain=0e1fba0e00b409cd21b8014ccd21546869.t1.exfil-zone.example"]},
   {"name": "device tries many foreign resolvers", "threat": true, "detector": "pihole_bypass", "lines": [
     "[IOT_WAN-A-1] DESCR=\"Allow internet\" IN=br4 OUT=eth8 SRC=192.168.4.81 DST=203.0.113.11 LEN=60 TTL=63 PROTO=TCP SPT=41001 DPT=53 SYN",
     "[IOT_WAN-A-1] DESCR=\"Allow internet\" IN=br4 OUT=eth8 SRC=192.168.4.81 DST=203.0.113.112 LEN=60 TTL=63 PROTO=TCP SPT=41002 DPT=53 SYN",
