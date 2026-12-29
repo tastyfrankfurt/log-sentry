@@ -1,9 +1,9 @@
 //! The searches for the basic checks.
 
-use std::{collections::BTreeSet, net::IpAddr};
+use std::{collections::BTreeSet, net::IpAddr, time::Duration};
 
 use log_sentry_detection::{
-    CheckLogs, DirectLookup, DnsSender, Found, IntrusionAlert, Mac, ModuleFuture,
+    CheckLogs, DirectLookup, DnsSender, FailedLookups, Found, IntrusionAlert, Mac, ModuleFuture,
 };
 use sentry_core::TimeRange;
 use serde::Deserialize;
@@ -23,6 +23,10 @@ const SENT_SQL: &str = include_str!("../sql/bypass_lines.sql");
 const DIRECT_SQL: &str = include_str!("../sql/direct_devices.sql");
 const BLOCKED_NAMES_SQL: &str = include_str!("../sql/blocked_names.sql");
 
+const FAILED_SQL: &str = include_str!("../sql/failed_devices.sql");
+const FAILED_NAMES_SQL: &str = include_str!("../sql/failed_names.sql");
+
+const MAX_EXAMPLES: usize = 50;
 /// How long before the lookups Pi-hole can have blocked the same name.
 const BLOCKED_LOOKBACK: i64 = 24 * 60 * 60 * 1_000_000;
 const MAX_BLOCKED_NAMES: usize = 10_000;
@@ -58,6 +62,16 @@ struct DirectRow {
     domain: String,
     qtype: String,
     queries: u64,
+    last_seen: i64,
+}
+
+#[derive(Deserialize)]
+struct FailedRow {
+    device: IpAddr,
+    /// The number of the period since 1970.
+    part: i64,
+    times: u64,
+    names: u64,
     last_seen: i64,
 }
 
@@ -224,6 +238,58 @@ impl CheckLogs for OpenObserveClient {
                     last_seen: row.last_seen,
                 })
                 .collect();
+            Ok(Found { rows, truncated })
+        })
+    }
+
+    fn failed_lookups(
+        &self,
+        range: TimeRange,
+        period: Duration,
+        more_than: u32,
+        limit: usize,
+    ) -> ModuleFuture<'_, Found<FailedLookups>> {
+        Box::pin(async move {
+            // Never zero, because the search divides by it.
+            let length = i64::try_from(period.as_micros()).unwrap_or(i64::MAX).max(1);
+            let sql = render(
+                FAILED_SQL,
+                &[
+                    ("length", Param::Integer(length)),
+                    ("more_than", Param::Integer(more_than.into())),
+                    ("private", Param::PrivatePattern),
+                ],
+            );
+            let found = match self.search(&sql, range, limit).await {
+                Err(error) if error.is_missing_stream() => {
+                    return Ok(Found {
+                        rows: Vec::new(),
+                        truncated: false,
+                    });
+                }
+                found => found?,
+            };
+            let truncated = found.truncated;
+            let mut seen = BTreeSet::new();
+            let mut rows = Vec::new();
+            for row in found.parse::<FailedRow>()? {
+                if !seen.insert(row.device) {
+                    continue;
+                }
+                let start = row.part.saturating_mul(length);
+                let part = TimeRange {
+                    start: start.max(range.start),
+                    end: start.saturating_add(length).min(range.end),
+                };
+                let sql = render(FAILED_NAMES_SQL, &[("device", Param::Address(row.device))]);
+                rows.push(FailedLookups {
+                    device: row.device,
+                    times: row.times,
+                    names: row.names,
+                    last_seen: row.last_seen,
+                    examples: self.rows(&sql, part, MAX_EXAMPLES).await?,
+                });
+            }
             Ok(Found { rows, truncated })
         })
     }

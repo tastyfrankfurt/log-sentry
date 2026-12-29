@@ -25,7 +25,9 @@ mod sigma;
 mod updater;
 
 pub use archive::{Archive, ArchiveError, RuleFile};
-pub use checks::{CheckLogs, DirectLookup, DnsSender, IntrusionAlert, Mac};
+pub use checks::{
+    CheckLogs, DirectLookup, DnsSender, FailedLookups, FailedName, IntrusionAlert, Mac,
+};
 pub use counting::Counting;
 pub use download::{DEFAULT_SOURCE, DownloadError};
 pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState};

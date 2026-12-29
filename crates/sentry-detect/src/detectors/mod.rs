@@ -1,7 +1,9 @@
+mod failed_lookups;
 mod ips_alert;
 mod pihole_bypass;
 mod sigma_match;
 
+pub use failed_lookups::ManyFailedLookups;
 pub use ips_alert::IpsAlert;
 pub use pihole_bypass::PiholeBypass;
 pub use sigma_match::SigmaMatch;

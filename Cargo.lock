@@ -1245,7 +1245,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "log-sentry-control"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log-sentry-detection",
  "log-sentry-openobserve",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "log-sentry-detection"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "reqwest",
@@ -1283,7 +1283,7 @@ dependencies = [
 
 [[package]]
 name = "log-sentry-openobserve"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "log-sentry-detection",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "log-sentry-unifi"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log-sentry-control",
  "log-sentry-detection",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "log-sentry-unifi-sim"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -2075,7 +2075,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentry-alert"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log-sentry-openobserve",
  "reqwest",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-detect"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log-sentry-detection",
  "log-sentry-openobserve",
@@ -2146,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-fuzz"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-replay"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "log-sentry-detection",
  "log-sentry-openobserve",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "sentry-triage"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "reqwest",
  "sentry-core",
