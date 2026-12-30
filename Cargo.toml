@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,16 +11,16 @@ repository = "https://github.com/tastyfrankfurt/log-sentry"
 publish = false
 
 [workspace.dependencies]
-log-sentry-control = { path = "crates/log-sentry-control", version = "0.5.1" }
-log-sentry-detection = { path = "crates/log-sentry-detection", version = "0.5.1" }
-log-sentry-openobserve = { path = "crates/log-sentry-openobserve", version = "0.5.1" }
-log-sentry-unifi = { path = "crates/log-sentry-unifi", version = "0.5.1" }
-log-sentry-unifi-sim = { path = "crates/log-sentry-unifi-sim", version = "0.5.1" }
-sentry-alert = { path = "crates/sentry-alert", version = "0.5.1" }
-sentry-core = { path = "crates/sentry-core", version = "0.5.1" }
-sentry-detect = { path = "crates/sentry-detect", version = "0.5.1" }
-sentry-replay = { path = "crates/sentry-replay", version = "0.5.1" }
-sentry-triage = { path = "crates/sentry-triage", version = "0.5.1" }
+log-sentry-control = { path = "crates/log-sentry-control", version = "0.5.2" }
+log-sentry-detection = { path = "crates/log-sentry-detection", version = "0.5.2" }
+log-sentry-openobserve = { path = "crates/log-sentry-openobserve", version = "0.5.2" }
+log-sentry-unifi = { path = "crates/log-sentry-unifi", version = "0.5.2" }
+log-sentry-unifi-sim = { path = "crates/log-sentry-unifi-sim", version = "0.5.2" }
+sentry-alert = { path = "crates/sentry-alert", version = "0.5.2" }
+sentry-core = { path = "crates/sentry-core", version = "0.5.2" }
+sentry-detect = { path = "crates/sentry-detect", version = "0.5.2" }
+sentry-replay = { path = "crates/sentry-replay", version = "0.5.2" }
+sentry-triage = { path = "crates/sentry-triage", version = "0.5.2" }
 
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
