@@ -17,7 +17,7 @@ use tracing::{error, info};
 use crate::{
     Archive, ArchiveError, DetectionModule, DownloadError, INTERVAL_MINUTES, Level, MINUTE,
     ModuleError, Origin, Rule, Sentinel, Skipped, convert, convert_sentinel, counter::Counter,
-    download::download,
+    download::download, history::History,
 };
 
 const FILE_NAME: &str = "rules.json";
@@ -116,6 +116,8 @@ pub struct Report {
     pub held_back: Vec<(Rule, String)>,
     /// Installed rules that now match too much, with the reason. They stay.
     pub noisy: Vec<(Rule, String)>,
+    /// Installed rules that need older logs than there are, with the effect.
+    pub short_of_logs: Vec<(Rule, String)>,
     /// Rules for these logs that cannot be used.
     pub skipped: Vec<Skipped>,
 }
@@ -125,6 +127,7 @@ pub struct Report {
 struct Checked {
     held_back: Vec<(Rule, String)>,
     noisy: Vec<(Rule, String)>,
+    short_of_logs: Vec<(Rule, String)>,
     skipped: Vec<Skipped>,
 }
 
@@ -302,7 +305,16 @@ impl Updater {
                 checked.held_back.push((rule, TURNED_OFF.into()));
                 continue;
             }
-            let Some(problem) = self.problem(&rule, now).await? else {
+            let history = History::of(self.module.as_ref(), &rule, now).await?;
+            let short = history.and_then(History::problem);
+            // Everything looks new to it then, so how much it matches says nothing.
+            let too_short = history.is_some_and(|history| !history.is_enough());
+            let problem = self.problem(&rule, now).await?;
+            let problem = problem.filter(|it| !(too_short && matches!(it, Problem::Noisy(_))));
+            let Some(problem) = problem else {
+                if let Some(short) = short {
+                    checked.short_of_logs.push((rule.clone(), short));
+                }
                 rules.push(rule);
                 continue;
             };
@@ -343,9 +355,9 @@ impl Updater {
         let off: Vec<Rule> = off;
         let off = off.into_iter().map(|rule| (rule, TURNED_OFF.into()));
         checked.held_back.extend(off);
-        checked
-            .noisy
-            .retain(|(rule, _)| !state.disabled.contains(&rule.id));
+        for list in [&mut checked.noisy, &mut checked.short_of_logs] {
+            list.retain(|(rule, _)| !state.disabled.contains(&rule.id));
+        }
         let report = compare(&state.installed, &next, checked);
 
         check_count(&state.installed, &next)?;
@@ -429,6 +441,10 @@ impl Updater {
     /// The past logs to try a rule on. A rule that counts over a long time gets
     /// that much at once, as it will when it runs.
     fn test_ranges(&self, rule: &Rule, now: i64) -> Vec<TimeRange> {
+        // One run is enough, because it already searches many days.
+        if rule.look_back_minutes.is_some() {
+            return vec![rule.range(now)];
+        }
         let whole = micros(self.options.test_period);
         let step = if rule.period_minutes > INTERVAL_MINUTES {
             i64::from(rule.period_minutes) * MINUTE
@@ -491,6 +507,7 @@ fn compare(old: &RuleSet, new: &RuleSet, checked: Checked) -> Report {
         unchanged: 0,
         held_back: checked.held_back,
         noisy: checked.noisy,
+        short_of_logs: checked.short_of_logs,
         skipped: checked.skipped,
     };
     for rule in &new.rules {

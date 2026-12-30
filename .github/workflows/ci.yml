@@ -58,6 +58,7 @@ jobs:
           docker run --detach --name openobserve --publish 127.0.0.1:5080:5080 \
             --env ZO_ROOT_USER_EMAIL="$TEST_OPENOBSERVE_USER" \
             --env ZO_ROOT_USER_PASSWORD="$password" \
+            --env ZO_INGEST_ALLOWED_UPTO=480 \
             --env ZO_TELEMETRY=false "$IMAGE"
           curl --silent --fail --output /dev/null --retry 60 --retry-delay 1 \
             --retry-all-errors "$TEST_OPENOBSERVE_URL/healthz"

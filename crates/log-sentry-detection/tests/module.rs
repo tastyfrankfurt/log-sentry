@@ -119,6 +119,7 @@ fn rule(id: &str, period_minutes: u32) -> Rule {
         level: Level::High,
         search: format!("find {id}"),
         period_minutes,
+        look_back_minutes: None,
         origin: Origin::Sigma,
     }
 }

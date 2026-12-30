@@ -146,6 +146,7 @@ async fn the_replay_only_needs_the_module() {
         level: Level::High,
         search: String::new(),
         period_minutes: 15,
+        look_back_minutes: None,
         origin: Origin::Sigma,
     });
     let state = State {

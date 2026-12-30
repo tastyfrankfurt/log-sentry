@@ -11,7 +11,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     OpenObserve,
-    sentinel::firewall_summary,
+    sentinel::{ending_at, firewall_summary},
     sql::{Param, render},
     trigger::trigger,
 };
@@ -98,7 +98,10 @@ impl ReplayLogs for OpenObserve {
         range: TimeRange,
         limit: usize,
     ) -> ModuleFuture<'a, Vec<RuleHit>> {
-        Box::pin(self.found(&rule.search, range, limit))
+        Box::pin(async move {
+            let sql = ending_at(&rule.search, range.end);
+            self.found(&sql, range, limit).await
+        })
     }
 
     fn stored(&self, range: TimeRange, limit: usize) -> ModuleFuture<'_, Vec<StoredMatches>> {

@@ -12,6 +12,7 @@ mod checks;
 mod counter;
 mod counting;
 mod download;
+mod history;
 mod known_bad;
 pub mod kql;
 mod list;

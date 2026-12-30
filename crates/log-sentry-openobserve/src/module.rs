@@ -19,7 +19,7 @@ use crate::{
     ConvertError, SqlConverter,
     dns::unbound_failures,
     pipelines::Pipelines,
-    sentinel::PRIVATE,
+    sentinel::{PRIVATE, ending_at},
     sigma::{LOOKUP_STREAMS, Stream, direct_lookups, firewall_events, one_line},
 };
 
@@ -118,9 +118,11 @@ impl OpenObserve {
 }
 
 /// Whether a pipeline can run the rule. A pipeline covers each period once, so
-/// one for a Sigma rule that counts over a day would only run at midnight.
+/// one for a Sigma rule that counts over a day would only run at midnight. For the
+/// same reason it cannot look back further than it did the last time.
 fn schedules(rule: &Rule) -> bool {
-    rule.origin != Origin::Sigma || rule.period_minutes <= INTERVAL_MINUTES
+    rule.look_back_minutes.is_none()
+        && (rule.origin != Origin::Sigma || rule.period_minutes <= INTERVAL_MINUTES)
 }
 
 impl DetectionModule for OpenObserve {
@@ -153,7 +155,8 @@ impl DetectionModule for OpenObserve {
         limit: usize,
     ) -> ModuleFuture<'a, Vec<Match>> {
         Box::pin(async move {
-            match self.logs.search(&rule.search, range, limit).await {
+            let sql = ending_at(&rule.search, range.end);
+            match self.logs.search(&sql, range, limit).await {
                 Ok(found) => Ok(found.rows),
                 Err(SearchError::Http(HttpError::Status { status, message }))
                     if status == StatusCode::BAD_REQUEST =>

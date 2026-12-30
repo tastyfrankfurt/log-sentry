@@ -124,6 +124,7 @@ fn convert_one(
             level,
             search: found.search,
             period_minutes: period(minutes),
+            look_back_minutes: None,
             origin: Origin::Sigma,
         },
         // Two rules can count the same rows in different ways.

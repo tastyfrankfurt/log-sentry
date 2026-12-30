@@ -816,3 +816,82 @@ async fn microsofts_rules_find_failed_lookups() {
     assert!(many.contains("Failed=4") && many.contains("failed-2.example"));
     assert!(found[2][3].contains("Part=example! Rest=example Limit=2"));
 }
+
+#[tokio::test]
+#[ignore = "needs an OpenObserve"]
+async fn microsofts_rules_compare_with_earlier_days() {
+    const DAY: i64 = 24 * HOUR;
+    const NEW: &str = "192.168.8.1";
+    const REGULAR: &str = "192.168.8.2";
+    const FEW_BEFORE: &str = "192.168.8.3";
+    const OTHER_NAMES: &str = "192.168.8.4";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let mut rows = Vec::new();
+    let mut fail = |client: &str, time: i64, names: usize, start: &str| {
+        for number in 0..names {
+            let name = format!("{start}{number}.Made-Up.example");
+            rows.push(
+                json!({ "_timestamp": time, "action": "query", "client": client,
+                "domain": name, "qtype": "A" }),
+            );
+            rows.push(json!({ "_timestamp": time + 1000, "action": "nxdomain",
+                "domain": name, "reply": "NXDOMAIN" }));
+        }
+    };
+    let today = now - 2 * HOUR;
+    for client in [NEW, REGULAR, FEW_BEFORE] {
+        fail(client, today, 5, "n");
+    }
+    fail(OTHER_NAMES, today, 5, "a/");
+    // In the middle of a day, so that all are in the same one.
+    let earlier = (now / DAY - 5) * DAY + DAY / 2;
+    fail(REGULAR, earlier, 5, "n");
+    fail(FEW_BEFORE, earlier, 2, "n");
+    // Before the time that the rule compares with.
+    fail(NEW, now - 11 * DAY, 5, "n");
+    logs.write("pihole", &rows).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let query = "let limit = 3;\n\
+        let failed = (from: datetime, to: datetime) {\n\
+        _Im_Dns(responsecodename='NXDOMAIN', starttime=from, endtime=to)\n\
+        | where ipv4_is_match('127.0.0.1', SrcIpAddr) == False\n\
+        | where DnsQuery !contains '/' and DnsQuery contains 'made-UP'\n};\n\
+        failed(from=ago(1d), to=now())\n\
+        | summarize EndTimeUtc=max(TimeGenerated), Names=dcount(DnsQuery) by SrcIpAddr\n\
+        | where Names > limit\n\
+        | join kind=leftanti (failed(from=ago(10d), to=ago(1d))\n\
+        | summarize Names=dcount(DnsQuery) by SrcIpAddr, bin(TimeGenerated, 1d)\n\
+        | where Names > limit) on SrcIpAddr\n\
+        | join kind=inner (failed(from=ago(10d), to=now())\n\
+        | summarize by DnsQuery, SrcIpAddr) on SrcIpAddr\n\
+        | summarize EndTimeUtc=max(EndTimeUtc), List=make_list(DnsQuery, 100) by SrcIpAddr, Names";
+    let file = RuleFile {
+        path: "Analytic Rules/40.yaml".into(),
+        text: json!({
+            "id": id(40), "name": "Rule 40", "description": "d", "severity": "Medium",
+            "queryFrequency": "1d", "queryPeriod": "10d", "query": query, "kind": "Scheduled",
+            "triggerOperator": "gt", "triggerThreshold": 0,
+        })
+        .to_string(),
+    };
+    let module = OpenObserve::new(&config(), RetryPolicy::default()).unwrap();
+    let (rules, skipped) = convert_sentinel("c", &[file], module.converter());
+    assert_eq!(skipped, []);
+    let rule = &rules[0];
+    assert!(!module.schedules(rule));
+
+    let mut found = Vec::new();
+    for row in module.search(rule, rule.range(now), 100).await.unwrap() {
+        assert_eq!(row["last_seen"], today);
+        assert!(row["detail"].as_str().unwrap().contains("Names=5"));
+        found.push(row["device"].as_str().unwrap().to_owned());
+    }
+    found.sort_unstable();
+    assert_eq!(found, [NEW, FEW_BEFORE]);
+    // It also works for a time in the past.
+    let past = module.search(rule, rule.range(now - DAY), 100).await;
+    assert_eq!(past.unwrap(), []);
+}
