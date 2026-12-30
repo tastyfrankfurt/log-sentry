@@ -28,7 +28,7 @@ flowchart LR
         lists["lists.json<br/>list_*.json"]
     end
     subgraph controlvol["Volume: control"]
-        controljson["control.json"]
+        controljson["control.json<br/>safe_names.json<br/>blocking.json"]
     end
     subgraph alertsvol["Volume: alerts"]
         jsonl["alerts.jsonl"]
@@ -44,6 +44,7 @@ flowchart LR
     rules --> lists
     rulesjson -->|read only| replay["replay"]
     control["control"] --> controljson
+    lists -->|read only| control
 ```
 
 | File | What it remembers |
@@ -54,7 +55,9 @@ flowchart LR
 | `rules.json` | Installed rules, up to 5 earlier sets, the rules that you turned off, and whether updates are paused |
 | `counting.json` | When each rule that the `rules` service runs itself last ran |
 | `lists.json`, `list_*.json` | The downloaded lists, their age and how often they matched |
-| `control.json` | How far audit mode has searched, and the addresses of safe names |
+| `control.json` | How far the audit has searched |
+| `safe_names.json` | The addresses of safe names in the last day |
+| `blocking.json` | Whether blocking is paused, and when the address lists on the gateway last changed |
 
 A state file is written to a temporary file first and then renamed, so a crash cannot leave half a file.
 
@@ -79,16 +82,20 @@ flowchart LR
         sql["SQL searches"]
         prompt["Model prompt"]
         inside["Comparison inside log-sentry,<br/>never in a query"]
+        firewall["Address lists on the gateway,<br/>only if you turn on blocking"]
         results["Results and alerts"]
     end
     logs --> param --> sql
     downloads --> quote --> sql
     listed --> compare --> inside
+    compare --> firewall
     logs --> mark --> prompt
     answer --> verify --> results
 ```
 
 An attacker can choose domain names and sometimes device names, and both end up in logs. That is why log text is never used as it is.
+
+Only the lists that you choose can reach the gateway, and only as addresses. Log text and the model's answer never do.
 
 **These checks do not make a verdict right.** They stop an answer that is badly formed or quotes something that is not in the logs. The model can still judge real evidence wrongly.
 
@@ -101,7 +108,7 @@ The notes in `context/` are trusted, because you write them. Never copy log text
 | `log-sentry` | none | none |
 | `detect` | The reader, which also writes results | MQTT password, if used |
 | `rules` | The rules account, which can change pipelines | none |
-| `control` | The reader | UniFi API key, View Only is enough |
+| `control` | The reader | UniFi API key. View Only is enough until you turn on blocking |
 | `replay` | The rules account | none |
 
 The open source OpenObserve has no roles, so there both accounts are full administrators. The table shows what each service needs, and not a limit that OpenObserve enforces.

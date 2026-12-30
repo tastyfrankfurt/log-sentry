@@ -8,7 +8,7 @@ How data moves through log-sentry, with diagrams. The [main README](../README.md
 | [Detection and triage](detection-and-triage.md) | How does a log line become a verdict? |
 | [Rules and lists](rules-and-lists.md) | How do public rules and block lists reach your logs? |
 | [Alerts](alerts.md) | How does a verdict become a notification? |
-| [Firewall control](firewall-control.md) | How does audit mode decide what it would block? |
+| [Firewall control](firewall-control.md) | How does log-sentry decide what to block, and how does it change the gateway? |
 | [Replay](replay.md) | How are the installed rules tested? |
 | [Data and trust](data-and-trust.md) | Where is everything stored, and what is trusted? |
 | [Crates](crates.md) | Which code does what? |

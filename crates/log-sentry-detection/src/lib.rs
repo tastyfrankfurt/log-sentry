@@ -30,7 +30,7 @@ pub use checks::{
 };
 pub use counting::Counting;
 pub use download::{DEFAULT_SOURCE, DownloadError};
-pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState};
+pub use known_bad::{KnownBad, KnownBadError, KnownBadState, ListState, StoredList};
 pub use list::{Format, Index, List, ListError, known_lists};
 pub use module::{
     Connection, Connections, DetectionModule, Lookup, Lookups, Match, ModuleError, ModuleFuture,

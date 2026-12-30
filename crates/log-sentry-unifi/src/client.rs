@@ -1,16 +1,18 @@
 use std::{collections::HashMap, time::Duration};
 
-use log_sentry_control::{Action, Firewall, FirewallFuture, Layout, Rule, Zone};
+use log_sentry_control::{Action, Firewall, FirewallFuture, Layout, NAME_PREFIX, Rule, Zone};
 use log_sentry_detection::Network;
-use reqwest::{StatusCode, Url, header::HeaderValue};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header::HeaderValue};
 use secrecy::{ExposeSecret, SecretString};
 use sentry_core::http::{self, HttpError, RetryPolicy, read_json, shorten};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::{
     Fingerprint,
     api::{self, ErrorBody, Page},
+    enforce::MARKER,
     tls,
 };
 
@@ -22,10 +24,16 @@ const PAGE_SIZE: usize = 200;
 const MAX_PAGES: usize = 100;
 const DEFAULT_SITE: &str = "default";
 const SYSTEM_DEFINED: &str = "SYSTEM_DEFINED";
-const USER_DEFINED: &str = "USER_DEFINED";
+pub(crate) const USER_DEFINED: &str = "USER_DEFINED";
 /// What UniFi calls the internet.
-const INTERNET: &str = "External";
+pub(crate) const INTERNET: &str = "External";
 const NOT_ZONE_BASED: &str = "api.firewall.zone-based-firewall-not-configured";
+/// A new order has to name every custom rule.
+pub(crate) const ORDER_INCOMPLETE: &str =
+    "api.firewall.policy.ordering.not-all-firewall-policies-specified";
+/// Some versions count the rules that an API client makes as UniFi's own.
+pub(crate) const ORDER_REFUSED: &str =
+    "api.firewall.policy.ordering.non-user-defined-policy-ordering-forbidden";
 
 #[derive(Debug, Error)]
 pub enum UniFiError {
@@ -47,7 +55,26 @@ pub enum UniFiError {
     #[error("the UniFi gateway does not know {0}. log-sentry needs UniFi Network 10.1 or later")]
     NotFound(String),
     #[error("the UniFi gateway returned {status}: {message}")]
-    Status { status: StatusCode, message: String },
+    Status {
+        status: StatusCode,
+        code: String,
+        message: String,
+    },
+    #[error(
+        "the UniFi API key can only read. Blocking needs a key from a user who may change the \
+         Network application"
+    )]
+    ReadOnlyKey,
+    #[error("the UniFi gateway has no zone called {0}")]
+    NoZone(String),
+    #[error("the UniFi gateway sent something without an id")]
+    NoId,
+    #[error("a list with {0} entries is too long for the UniFi gateway")]
+    TooManyEntries(usize),
+    #[error("the UniFi gateway did not store the rule \"{0}\" as asked")]
+    NotStored(String),
+    #[error("the UniFi gateway still has {0} rules that should be gone")]
+    NotRemoved(usize),
     #[error("the UniFi gateway has no site called {wanted}, its sites are: {found}")]
     UnknownSite { wanted: String, found: String },
     #[error("the UniFi gateway has no zone called {INTERNET}")]
@@ -80,8 +107,8 @@ pub struct UniFiConfig {
     pub retry: RetryPolicy,
 }
 
-/// A UniFi gateway. It has no way to send anything but a GET, so it cannot
-/// change the gateway.
+/// A UniFi gateway. Outside this crate, it has no way to send anything but a GET,
+/// so it cannot change the gateway. [`crate::UniFiEnforcer`] can.
 #[derive(Debug, Clone)]
 pub struct UniFi {
     http: reqwest::Client,
@@ -138,7 +165,7 @@ impl UniFi {
     }
 
     /// The id of the chosen site, or of the only or default one.
-    async fn site(&self) -> Result<String, UniFiError> {
+    pub(crate) async fn site(&self) -> Result<String, UniFiError> {
         let sites: Vec<api::Site> = self.list(&["sites"]).await?;
         let wanted = self.site.as_deref();
         let found = match (wanted, sites.as_slice()) {
@@ -160,7 +187,7 @@ impl UniFi {
         })
     }
 
-    async fn list<T: DeserializeOwned>(
+    pub(crate) async fn list<T: DeserializeOwned>(
         &self,
         path: &[impl AsRef<str>],
     ) -> Result<Vec<T>, UniFiError> {
@@ -176,11 +203,63 @@ impl UniFi {
         Err(UniFiError::EndlessList)
     }
 
-    async fn get<T: DeserializeOwned>(
+    pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         path: &[impl AsRef<str>],
         offset: Option<usize>,
     ) -> Result<T, UniFiError> {
+        let Some(offset) = offset else {
+            return self.read(path, &[]).await;
+        };
+        let (offset, limit) = (offset.to_string(), PAGE_SIZE.to_string());
+        self.read(path, &[("offset", &offset), ("limit", &limit)])
+            .await
+    }
+
+    pub(crate) async fn read<T: DeserializeOwned>(
+        &self,
+        path: &[impl AsRef<str>],
+        query: &[(&str, &str)],
+    ) -> Result<T, UniFiError> {
+        self.retry
+            .run("read from UniFi", UniFiError::is_retryable, || async {
+                let request = self.request(Method::GET, path, query)?;
+                let response = request.send().await.map_err(HttpError::from)?;
+                Ok(read_json(checked(response, false).await?).await?)
+            })
+            .await
+    }
+
+    /// Changes the gateway. Never tried again here, because the first try may
+    /// have worked, and would then happen twice. The next run looks first.
+    pub(crate) async fn write(
+        &self,
+        method: Method,
+        path: &[impl AsRef<str>],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, UniFiError> {
+        let mut request = self.request(method, path, query)?.timeout(timeout);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(HttpError::from)?;
+        let bytes = checked(response, true)
+            .await?
+            .bytes()
+            .await
+            .map_err(HttpError::from)?;
+        // Nothing comes back after something was removed.
+        Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        path: &[impl AsRef<str>],
+        query: &[(&str, &str)],
+    ) -> Result<RequestBuilder, UniFiError> {
         let mut url = self.base.clone();
         // Adding the parts as segments escapes them, so they cannot change the
         // path.
@@ -189,39 +268,40 @@ impl UniFi {
             .pop_if_empty()
             .extend(["proxy", "network", "integration", "v1"])
             .extend(path);
-        if let Some(offset) = offset {
-            url.query_pairs_mut()
-                .append_pair("offset", &offset.to_string())
-                .append_pair("limit", &PAGE_SIZE.to_string());
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
         }
-        self.retry
-            .run("read from UniFi", UniFiError::is_retryable, || async {
-                let request = self
-                    .http
-                    .get(url.clone())
-                    .header("X-API-KEY", self.key.clone());
-                let response = request.send().await.map_err(HttpError::from)?;
-                let status = response.status();
-                if status.is_success() {
-                    return Ok(read_json(response).await?);
-                }
-                let text = response.text().await.unwrap_or_default();
-                let body = serde_json::from_str(&text).unwrap_or(ErrorBody {
-                    message: text,
-                    ..ErrorBody::default()
-                });
-                Err(match status {
-                    _ if body.code == NOT_ZONE_BASED => UniFiError::NotZoneBased,
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => UniFiError::Unauthorized,
-                    StatusCode::NOT_FOUND => UniFiError::NotFound(url.path().to_owned()),
-                    _ => UniFiError::Status {
-                        status,
-                        message: shorten(&body.message),
-                    },
-                })
-            })
-            .await
+        Ok(self
+            .http
+            .request(method, url)
+            .header("X-API-KEY", self.key.clone()))
     }
+}
+
+/// Turns an error status into an error.
+async fn checked(response: Response, write: bool) -> Result<Response, UniFiError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let path = response.url().path().to_owned();
+    let text = response.text().await.unwrap_or_default();
+    let body = serde_json::from_str(&text).unwrap_or(ErrorBody {
+        message: text,
+        ..ErrorBody::default()
+    });
+    Err(match status {
+        _ if body.code == NOT_ZONE_BASED => UniFiError::NotZoneBased,
+        StatusCode::FORBIDDEN if write && body.code != ORDER_REFUSED => UniFiError::ReadOnlyKey,
+        StatusCode::UNAUTHORIZED => UniFiError::Unauthorized,
+        StatusCode::FORBIDDEN if !write => UniFiError::Unauthorized,
+        StatusCode::NOT_FOUND => UniFiError::NotFound(path),
+        _ => UniFiError::Status {
+            status,
+            code: body.code,
+            message: shorten(&body.message),
+        },
+    })
 }
 
 impl Firewall for UniFi {
@@ -232,6 +312,18 @@ impl Firewall for UniFi {
     fn layout(&self) -> FirewallFuture<'_, Layout> {
         Box::pin(async { Ok(self.read_layout().await?) })
     }
+}
+
+pub(crate) fn find_internet(zones: &[api::Zone]) -> Result<&api::Zone, UniFiError> {
+    zones
+        .iter()
+        .find(|zone| zone.name == INTERNET && zone.metadata.origin == SYSTEM_DEFINED)
+        .ok_or(UniFiError::NoInternetZone)
+}
+
+/// The name alone is not enough, because a user could choose it.
+pub(crate) fn is_own_rule(name: &str, description: Option<&str>) -> bool {
+    name.starts_with(NAME_PREFIX) && description.is_some_and(|text| text.starts_with(MARKER))
 }
 
 fn is_this_computer(url: &Url) -> bool {
@@ -269,15 +361,13 @@ fn layout(
     policies: &[api::Policy],
     networks: &HashMap<String, Vec<Network>>,
 ) -> Result<Layout, UniFiError> {
-    let internet = zones
-        .iter()
-        .find(|zone| zone.name == INTERNET && zone.metadata.origin == SYSTEM_DEFINED)
-        .ok_or(UniFiError::NoInternetZone)?;
+    let internet = find_internet(zones)?;
     let names: HashMap<&str, &str> = zones
         .iter()
         .map(|zone| (zone.id.as_str(), zone.name.as_str()))
         .collect();
     let name = |id: &str| names.get(id).copied().unwrap_or(id).to_owned();
+    let managed = |policy: &api::Policy| is_own_rule(&policy.name, policy.description.as_deref());
     Ok(Layout {
         version,
         internet: internet.name.clone(),
@@ -302,7 +392,8 @@ fn layout(
                 name: policy.name.clone(),
                 from: name(&policy.source.zone_id),
                 to: name(&policy.destination.zone_id),
-                custom: policy.metadata.origin == USER_DEFINED,
+                custom: policy.metadata.origin == USER_DEFINED && !managed(policy),
+                managed: managed(policy),
                 action: if policy.action.kind == "ALLOW" {
                     Action::Allow
                 } else {

@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +78,7 @@ pub struct Ipv6 {
 pub struct Policy {
     pub index: i64,
     pub name: String,
+    pub description: Option<String>,
     pub enabled: bool,
     pub action: PolicyAction,
     pub source: End,
@@ -105,4 +106,43 @@ pub struct ErrorBody {
     pub code: String,
     #[serde(default)]
     pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListId {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MatchingList {
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Item {
+    /// A range has other fields, but log-sentry never makes one.
+    pub value: Option<serde_json::Value>,
+}
+
+impl Item {
+    pub fn network(&self) -> Option<log_sentry_detection::Network> {
+        log_sentry_detection::Network::parse(self.value.as_ref()?.as_str()?)
+    }
+}
+
+/// The custom rules between two zones, in the order in which they are checked.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Ordering {
+    #[serde(rename = "orderedFirewallPolicyIds")]
+    pub ids: Ids,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ids {
+    #[serde(rename = "beforeSystemDefined", default)]
+    pub before: Vec<String>,
+    #[serde(rename = "afterSystemDefined", default)]
+    pub after: Vec<String>,
 }

@@ -8,12 +8,12 @@ use std::{
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use log_sentry_control::{
-    Audit, AuditReport, CONTROL_STREAM, Config, Direction, Firewall, Layout, Place, plan,
-    unknown_zones,
+    Applied, Audit, AuditReport, Blocking, BlockingReport, CONTROL_STREAM, Config, Direction,
+    Firewall, Layout, Mode, Place, plan, unknown_zones,
 };
-use log_sentry_unifi::{Fingerprint, UniFi, UniFiConfig};
+use log_sentry_unifi::{Fingerprint, UniFi, UniFiConfig, UniFiEnforcer};
 use sentry_core::http::RetryPolicy;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     run::{LogArgs, now},
@@ -39,18 +39,54 @@ enum ControlCommand {
     /// Connect to the firewall, and show the zones and where rules would go
     Check(FirewallArgs),
     /// Record what would be blocked, once an hour. Nothing is changed on the firewall
-    Audit {
+    Audit(LoopArgs),
+    /// Do what the mode in the settings says, once an hour. With "mode: block", this
+    /// adds rules and address lists to the firewall. With "mode: audit", it removes them
+    Run {
+        #[command(flatten)]
+        args: LoopArgs,
+        #[command(flatten)]
+        lists: ListsArgs,
+    },
+    /// Remove every rule and address list that log-sentry added, and stop blocking
+    Remove {
         #[command(flatten)]
         firewall: FirewallArgs,
         #[command(flatten)]
-        logs: LogArgs,
-        /// Run once, then stop
-        #[arg(long)]
-        once: bool,
-        /// Run once and print the results, without storing them or saving progress
+        lists: ListsArgs,
+        /// Print what would be removed, without changing anything
         #[arg(long)]
         dry_run: bool,
     },
+    /// Let "control run" block again after "control remove"
+    Resume {
+        #[command(flatten)]
+        firewall: FirewallArgs,
+        #[command(flatten)]
+        lists: ListsArgs,
+    },
+}
+
+#[derive(Args)]
+struct LoopArgs {
+    #[command(flatten)]
+    firewall: FirewallArgs,
+    #[command(flatten)]
+    logs: LogArgs,
+    /// Run once, then stop
+    #[arg(long)]
+    once: bool,
+    /// Run once and print the results, without changing or storing anything
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct ListsArgs {
+    /// State folder of the rules service, which has the lists. It is only read
+    /// [default: the state folder]
+    #[arg(long, env = "LOG_SENTRY_LISTS_DIR")]
+    lists_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -74,7 +110,20 @@ struct FirewallArgs {
 }
 
 impl FirewallArgs {
+    /// This can only read.
     fn firewall(&self) -> anyhow::Result<UniFi> {
+        Ok(UniFi::new(self.unifi()?)?)
+    }
+
+    fn blocking(&self, lists: &ListsArgs, state_dir: &Path) -> anyhow::Result<Blocking> {
+        let lists = lists.lists_dir.as_deref();
+        let lists = lists.filter(|dir| !dir.as_os_str().is_empty());
+        let firewall = UniFiEnforcer::new(self.unifi()?)?;
+        let lists = lists.unwrap_or(state_dir);
+        Ok(Blocking::new(Box::new(firewall), state_dir, lists))
+    }
+
+    fn unifi(&self) -> anyhow::Result<UniFiConfig> {
         let key =
             secret::read(KEY, KEY_FILE)?.with_context(|| format!("set {KEY} or {KEY_FILE}"))?;
         // Compose sets a variable to nothing if it has no value.
@@ -83,13 +132,13 @@ impl FirewallArgs {
             .map(|text| text.parse::<Fingerprint>())
             .transpose()
             .context("UNIFI_CERT_SHA256 is not valid")?;
-        Ok(UniFi::new(UniFiConfig {
+        Ok(UniFiConfig {
             url: self.unifi_url.clone(),
             key,
             fingerprint,
             site: given(&self.unifi_site),
             retry: RetryPolicy::default(),
-        })?)
+        })
     }
 }
 
@@ -109,40 +158,143 @@ pub async fn run(args: ControlArgs, state_dir: &Path) -> anyhow::Result<ExitCode
                 ExitCode::FAILURE
             })
         }
-        ControlCommand::Audit {
+        ControlCommand::Audit(args) => watch(args, None, state_dir).await,
+        ControlCommand::Run { args, lists } => {
+            let blocking = args.firewall.blocking(&lists, state_dir)?;
+            watch(args, Some(&blocking), state_dir).await
+        }
+        ControlCommand::Remove {
             firewall,
-            logs,
-            once,
+            lists,
             dry_run,
         } => {
-            let audit = Audit::new(logs.client()?, Box::new(firewall.firewall()?), state_dir);
-            // Finds a problem with the settings now, and not in the first run.
-            Config::read(&firewall.config)?;
-            loop {
-                let result = audit_once(&audit, &firewall.config, dry_run).await;
-                if once || dry_run {
-                    return result.map(|()| ExitCode::SUCCESS);
-                }
-                let wait = match result {
-                    Ok(()) => EVERY,
-                    Err(error) => {
-                        error!(
-                            error = format!("{error:#}"),
-                            "the audit failed, will try again in 5 minutes"
-                        );
-                        RETRY_AFTER
-                    }
-                };
-                tokio::time::sleep(wait).await;
+            let blocking = firewall.blocking(&lists, state_dir)?;
+            let applied = blocking.remove(dry_run).await?;
+            print(&changes(&applied, dry_run))?;
+            if !dry_run {
+                print("Blocking stays off until you run \"control resume\".")?;
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        ControlCommand::Resume { firewall, lists } => {
+            firewall.blocking(&lists, state_dir)?.resume().await?;
+            print("The next run of \"control run\" does what the mode in the settings says.")?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-async fn audit_once(audit: &Audit, config: &Path, dry_run: bool) -> anyhow::Result<()> {
+/// Runs once an hour. Without `blocking`, nothing can be changed on the firewall.
+async fn watch(
+    args: LoopArgs,
+    blocking: Option<&Blocking>,
+    state_dir: &Path,
+) -> anyhow::Result<ExitCode> {
+    let firewall = Box::new(args.firewall.firewall()?);
+    let audit = Audit::new(args.logs.client()?, firewall, state_dir);
+    // Finds a problem with the settings now, and not in the first run.
+    Config::read(&args.firewall.config)?;
+    loop {
+        let result = run_once(&audit, blocking, &args.firewall.config, args.dry_run).await;
+        if args.once || args.dry_run {
+            return result.map(|()| ExitCode::SUCCESS);
+        }
+        let wait = match result {
+            Ok(()) => EVERY,
+            Err(error) => {
+                error!(
+                    error = format!("{error:#}"),
+                    "the run failed, will try again in 5 minutes"
+                );
+                RETRY_AFTER
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+async fn run_once(
+    audit: &Audit,
+    blocking: Option<&Blocking>,
+    config: &Path,
+    dry_run: bool,
+) -> anyhow::Result<()> {
     // Read for each run, so an edit works without a restart.
     let config = Config::read(config)?;
-    let AuditReport { rows, decisions } = audit.run(&config, now()?, dry_run).await?;
+    let mut mode = Mode::Audit;
+    let blocked = match blocking {
+        Some(blocking) => match block_once(blocking, &config, dry_run).await {
+            Ok(now) => {
+                mode = now;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+        None => {
+            if config.mode == Mode::Block {
+                warn!("the settings have \"mode: block\", but \"control audit\" never blocks");
+            }
+            Ok(())
+        }
+    };
+    // The audit still says what happens if blocking has a problem.
+    let audited = audit_once(audit, &config, mode, dry_run).await;
+    if let (Err(_), Err(error)) = (&blocked, &audited) {
+        error!(error = format!("{error:#}"), "the audit failed too");
+    }
+    blocked.and(audited)
+}
+
+/// Returns whether log-sentry is blocking now.
+async fn block_once(blocking: &Blocking, config: &Config, dry_run: bool) -> anyhow::Result<Mode> {
+    match blocking.run(config, now()?, dry_run).await? {
+        BlockingReport::Paused => {
+            warn!(
+                "not blocking, because of \"control remove\". Start again with \"control resume\""
+            );
+            Ok(Mode::Audit)
+        }
+        BlockingReport::Done(applied) => {
+            if dry_run {
+                print(&changes(&applied, dry_run))?;
+            } else {
+                for warning in &applied.warnings {
+                    warn!("{}", clean(warning));
+                }
+                info!(
+                    mode = config.mode.as_str(),
+                    changes = applied.changes.len(),
+                    "the firewall matches the settings"
+                );
+            }
+            Ok(config.mode)
+        }
+    }
+}
+
+fn changes(applied: &Applied, dry_run: bool) -> String {
+    let mut lines = vec![
+        match (applied.changes.is_empty(), dry_run) {
+            (true, _) => "Nothing has to change on the firewall.",
+            (false, true) => "This would change on the firewall:",
+            (false, false) => "This was changed on the firewall:",
+        }
+        .to_owned(),
+    ];
+    let changes = applied.changes.iter();
+    lines.extend(changes.map(|change| format!("  {}", clean(change))));
+    let warnings = applied.warnings.iter();
+    lines.extend(warnings.map(|warning| format!("WARNING: {}", clean(warning))));
+    lines.join("\n")
+}
+
+async fn audit_once(
+    audit: &Audit,
+    config: &Config,
+    mode: Mode,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    let AuditReport { rows, decisions } = audit.run(config, mode, now()?, dry_run).await?;
     if dry_run {
         // JSON escapes control characters, so log text cannot affect a terminal.
         for row in &rows {
@@ -153,7 +305,7 @@ async fn audit_once(audit: &Audit, config: &Path, dry_run: bool) -> anyhow::Resu
         connections = rows.len(),
         ?decisions,
         stored_in = (!dry_run).then_some(CONTROL_STREAM),
-        "audit finished, nothing was changed on the firewall"
+        "audit finished"
     );
     Ok(())
 }
@@ -164,7 +316,17 @@ fn describe(config: &Config, layout: &Layout) -> String {
             "Connected to UniFi Network {}. The zone-based firewall is on.",
             clean(&layout.version)
         ),
-        "This is audit mode, so nothing is changed on the gateway.".into(),
+        match config.mode {
+            Mode::Audit => "The settings say audit mode, so nothing is blocked.",
+            Mode::Block => {
+                "The settings say block mode. \"control run\" blocks, \"control audit\" does not."
+            }
+        }
+        .into(),
+        match layout.rules.iter().filter(|rule| rule.managed).count() {
+            0 => "The gateway has no rules of log-sentry.".into(),
+            count => format!("The gateway has {count} rules of log-sentry."),
+        },
         String::new(),
         "Zones:".into(),
     ];
@@ -263,6 +425,7 @@ mod tests {
             from: "Internal".into(),
             to: "External".into(),
             custom: true,
+            managed: false,
             action: Action::Allow,
             enabled: true,
             logs: false,

@@ -101,17 +101,18 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Records what the firewall should block. It only reads from the firewall, and
-  # changes nothing on it.
+  # Records what the firewall should block. It only blocks if you set
+  # LOG_SENTRY_CONTROL to "run" and the settings have "mode: block".
   control:
     profiles: ["control"]
     build: .
     image: log-sentry:local
     restart: unless-stopped
-    command: ["control", "audit"]
+    command: ["control", "${LOG_SENTRY_CONTROL:-audit}"]
     environment:
       LOG_SENTRY_STATE_DIR: /state
       LOG_SENTRY_CONTROL_CONFIG: /control.yaml
+      LOG_SENTRY_LISTS_DIR: /rules
       OPENOBSERVE_URL: ${OPENOBSERVE_URL:-}
       OPENOBSERVE_ORG: ${OPENOBSERVE_ORG:-default}
       OPENOBSERVE_USER: ${OPENOBSERVE_USER:-}
@@ -125,6 +126,8 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - control:/state
+      # The lists, which the rules service downloads.
+      - rules:/rules:ro
       # Read again for each run.
       - type: bind
         source: ${LOG_SENTRY_CONTROL_CONFIG:-./control.local.yaml}

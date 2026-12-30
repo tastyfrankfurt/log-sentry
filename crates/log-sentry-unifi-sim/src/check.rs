@@ -211,6 +211,11 @@ pub(crate) fn list(body: &Value) -> Checked {
     fields(list, "list", &["type", "name", "items"], &[])?;
     text(list, "list", "name")?;
     let entries = items(list, "list", "items")?;
+    // The description has no limit, but people saw a gateway refuse all of its
+    // settings with a longer list.
+    if entries.len() > 10_000 {
+        return Err(Refusal::invalid("'list.items' is too long"));
+    }
     match text(list, "list", "type")? {
         "IPV4_ADDRESSES" => entries.iter().try_for_each(|item| address_item(item, true)),
         "IPV6_ADDRESSES" => entries

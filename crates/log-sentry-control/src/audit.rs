@@ -1,9 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
-    path::Path,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path};
 
 use log_sentry_openobserve::{OpenObserveClient, SearchError};
 use sentry_core::{StateError, StateFile, TimeRange};
@@ -12,7 +7,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::warn;
 
-use crate::{Config, Connection, Decision, Firewall, FirewallError, decide};
+use crate::{Config, Connection, Decision, Firewall, FirewallError, Mode, decide, safe::SafeNames};
 
 /// Where the decisions are stored.
 pub const CONTROL_STREAM: &str = "log_sentry_control";
@@ -28,9 +23,6 @@ const DELAY: i64 = 30 * MINUTE;
 const MAX_LOOKBACK: i64 = 24 * HOUR;
 /// The rules service stores at most 100 matches an hour.
 const MAX_ROWS: usize = 5_000;
-/// Names change their addresses, and the logs are older than the answer.
-const REMEMBER_ADDRESSES: i64 = 24 * HOUR;
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum AuditError {
@@ -45,8 +37,6 @@ pub enum AuditError {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct State {
     searched_to: Option<i64>,
-    /// When each address of a safe name was last seen.
-    safe_addresses: BTreeMap<String, BTreeMap<IpAddr, i64>>,
 }
 
 /// What one run found.
@@ -63,6 +53,7 @@ pub struct AuditReport {
 pub struct Audit {
     logs: OpenObserveClient,
     firewall: Box<dyn Firewall>,
+    names: SafeNames,
     file: StateFile<State>,
 }
 
@@ -71,6 +62,7 @@ impl Audit {
         Self {
             logs,
             firewall,
+            names: SafeNames::new(state_dir),
             file: StateFile::new(state_dir, FILE_NAME),
         }
     }
@@ -83,6 +75,8 @@ impl Audit {
     pub async fn run(
         &self,
         config: &Config,
+        // Whether log-sentry is also blocking, for the results.
+        mode: Mode,
         now: i64,
         dry_run: bool,
     ) -> Result<AuditReport, AuditError> {
@@ -97,7 +91,7 @@ impl Audit {
         let connections = self.connections(TimeRange { start, end }).await?;
 
         let layout = self.firewall.layout().await.map_err(AuditError::Firewall)?;
-        let safe = resolve(config, &mut state, now).await;
+        let safe = self.names.resolve(config, now, dry_run).await?;
         let mut report = AuditReport::default();
         for connection in connections {
             let (zone, decision) = decide(config, &layout, &safe, &connection);
@@ -105,7 +99,7 @@ impl Audit {
             report.rows.push(json!({
                 "_timestamp": now,
                 "firewall": self.firewall.name(),
-                "mode": "audit",
+                "mode": mode.as_str(),
                 "decision": decision.as_str(),
                 "safe_entry": match &decision {
                     Decision::Safe(entry) => Some(entry),
@@ -154,29 +148,4 @@ impl Audit {
             Err(error) => Err(error),
         }
     }
-}
-
-/// The addresses of the safe names, now and in the last day.
-async fn resolve(
-    config: &Config,
-    state: &mut State,
-    now: i64,
-) -> BTreeMap<String, BTreeSet<IpAddr>> {
-    let names = config.safe_domains();
-    let known = &mut state.safe_addresses;
-    known.retain(|name, _| names.contains(name.as_str()));
-    for name in names {
-        let addresses = known.entry(name.to_owned()).or_default();
-        let lookup = tokio::net::lookup_host((name, 0));
-        match tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await {
-            Ok(Ok(found)) => addresses.extend(found.map(|found| (found.ip(), now))),
-            Ok(Err(error)) => warn!(name, %error, "cannot look up a safe name"),
-            Err(_) => warn!(name, "looking up a safe name took too long"),
-        }
-        addresses.retain(|_, seen| now.saturating_sub(*seen) <= REMEMBER_ADDRESSES);
-    }
-    known
-        .iter()
-        .map(|(name, addresses)| (name.clone(), addresses.keys().copied().collect()))
-        .collect()
 }

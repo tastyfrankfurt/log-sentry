@@ -28,9 +28,9 @@ log-sentry/
 │   ├── sentry-triage/           # Model client, prompt, checks on the answer
 │   ├── sentry-alert/            # Alert outputs: stream, MQTT, file
 │   ├── sentry-replay/           # Tests installed rules with real lookups
-│   ├── log-sentry-control/      # Firewall decisions, for any firewall. Audit mode only
+│   ├── log-sentry-control/      # Firewall decisions and blocking, for any firewall
 │   │   └── sql/                 #   The search of the audit
-│   ├── log-sentry-unifi/        # Control module for UniFi, read-only
+│   ├── log-sentry-unifi/        # Control module for UniFi
 │   ├── log-sentry-unifi-sim/    # Imitation of the UniFi API, for tests
 │   ├── sentry-cli/              # The program: wires the crates together
 │   │   └── eval/                #   Labelled cases that test the model
@@ -50,7 +50,7 @@ log-sentry/
 |---|---|
 | OpenObserve | Holds the `unifi`, `pihole` and `unbound` logs, runs the rules, stores the results |
 | Ollama-compatible server | Runs the triage model |
-| UniFi gateway | Read by `sentry-cli control` |
+| UniFi gateway | Read by `sentry-cli control`. Only `control run` and `control remove` change it |
 | Sigma, Microsoft Sentinel, public block lists | Downloaded rules and lists |
 
 ## Rules
@@ -58,7 +58,7 @@ log-sentry/
 1. **Code goes in the crate that owns the job.** What depends on a log store or a firewall goes in its module, behind a trait. The shared crates stay general.
 2. **`context/` is production input.** Every `.md` file there can reach the model, and an unknown folder stops triage. Never put a `CONTEXT.md`, README or index in it.
 3. **Everything from logs, downloads and the model is untrusted.** It never becomes free text in a query, and it never triggers an action.
-4. **Firewall control only reads.** Do not add a request that changes a gateway unless the user asks for that feature.
+4. **Firewall control only changes its own rules and lists.** Audit mode only sends reads. Blocking is off by default, never adds a rule that allows something, and never touches what the user made. Do not test it on a real gateway.
 5. **The repository is public.** Real addresses, device names, logs and keys stay in the ignored files. Use documentation addresses in examples and tests.
 6. **Fix lints, never silence them.** CI rejects `allow` and `expect` attributes outside tests.
 7. **Say what was tested and how.** Keep the difference between a throwaway OpenObserve, the UniFi imitation and a real network.
