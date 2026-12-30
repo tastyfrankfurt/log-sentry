@@ -32,6 +32,11 @@ const MAX_FILE_BYTES: usize = 256 << 10;
 const MAX_PERIOD: u32 = 2 * 24 * 60;
 const HOUR: u32 = 60;
 const DAY: u32 = 24 * HOUR;
+/// The most time that a rule can compare with.
+const MAX_LOOK_BACK: u32 = 14 * DAY;
+/// Microsoft's name for all lookups in DNS. How far back the logs go is only known
+/// for these.
+const LOOKUPS: &str = "_Im_Dns";
 /// The name that both kinds of rule have for the device that did something.
 const DEVICE: &str = "SrcIpAddr";
 /// The other address of a connection.
@@ -195,6 +200,9 @@ struct File {
     kind: String,
     query: String,
     query_period: String,
+    /// Only needed by a rule that looks back.
+    #[serde(default)]
+    query_frequency: String,
     trigger_operator: String,
     trigger_threshold: i64,
     #[serde(default)]
@@ -283,7 +291,15 @@ fn convert(
         return Err("has no valid id".into());
     }
     let period_minutes = minutes(&rule.query_period)?;
-    if period_minutes > MAX_PERIOD {
+    let program = kql::parse(&rule.query);
+    let compares = matches!(&program, Ok(it) if it.compares_times());
+    let looks_back = compares && matches!(&program, Ok(it) if it.table == LOOKUPS);
+    let longest = if looks_back {
+        MAX_LOOK_BACK
+    } else {
+        MAX_PERIOD
+    };
+    if period_minutes > longest {
         return Err(format!("needs {} of logs", rule.query_period));
     }
     let title = SUFFIXES
@@ -300,7 +316,10 @@ fn convert(
         about: clean(about),
         url: clean(&url),
     };
-    let mut program = kql::parse(&rule.query)?;
+    let mut program = program?;
+    if compares && !looks_back {
+        return Err("compares two different times".into());
+    }
     if let Some(name) = rule.renamed_device() {
         program.stages.push(kql::Stage::Extend(vec![kql::Item {
             names: vec![DEVICE.into()],
@@ -308,6 +327,14 @@ fn convert(
         }]));
     }
     let found = converter.sentinel(&program, kql::Counting::AsWritten, &details)?;
+    if looks_back {
+        let every = minutes(&rule.query_frequency)?.max(HOUR);
+        let built = Rule {
+            look_back_minutes: Some(period_minutes.max(every)),
+            ..build(details, found.search, every)
+        };
+        return Ok((built, None));
+    }
     // A rule that counts per hour or less finds the same in an hour of logs as
     // in a day of them.
     let period_minutes = match found.span {
@@ -340,6 +367,7 @@ fn build(details: Details, search: String, period_minutes: u32) -> Rule {
         level: details.level,
         search,
         period_minutes,
+        look_back_minutes: None,
         origin: Origin::Sentinel,
     }
 }

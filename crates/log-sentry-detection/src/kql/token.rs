@@ -13,9 +13,9 @@ pub(super) enum Token {
 }
 
 /// Longer ones come first, so that `<=` is not read as `<`.
-const SYMBOLS: [&str; 20] = [
+const SYMBOLS: [&str; 23] = [
     "==", "!=", "<=", ">=", "<", ">", "=", "|", "(", ")", "[", "]", ",", ";", "+", "-", "*", "/",
-    ".", "!",
+    ".", "!", ":", "{", "}",
 ];
 
 pub(super) fn tokens(text: &str) -> Result<Vec<Token>, String> {

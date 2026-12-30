@@ -83,6 +83,8 @@ const NOT_LOOKUP_DETAILS: &[&str] = &[
     "End",
     "Starttime",
     "Endtime",
+    "StartTimeUtc",
+    "EndTimeUtc",
 ];
 /// The most characters of one value.
 const MAX_DETAIL: usize = 100;
@@ -96,6 +98,15 @@ const DAY: i64 = 24 * 60 * 60 * SECOND;
 const NOW: &str = "CAST(to_unixtime(now()) * 1000000 AS BIGINT)";
 const CONNECTION: [&str; 3] = ["SrcIpAddr", "DstIpAddr", "DstPortNumber"];
 
+/// Stands for the end of the time that a run searches, in a rule that compares
+/// different times. The clock of the log store would be wrong for past logs.
+const END: &str = "{{end}}";
+
+/// The search of a rule for a run that ends at `end`.
+pub(crate) fn ending_at(search: &str, end: i64) -> String {
+    search.replace(END, &end.to_string())
+}
+
 /// Turns one of Microsoft's rules into SQL.
 pub(crate) fn convert(
     program: &Program,
@@ -104,7 +115,8 @@ pub(crate) fn convert(
     lookups: &Lookups,
 ) -> Result<SentinelSearch, String> {
     let table = Table::of(&program.table, lookups)?;
-    let query = translate(program, counting, &table, lookups)?;
+    let compares = program.compares_times();
+    let query = translate(program, counting, &table, lookups, compares)?;
     Ok(SentinelSearch {
         search: matches_sql(&query, &table, &constants(details, table.stream))?,
         span: query.span,
@@ -169,6 +181,8 @@ fn matches_sql(query: &Query, table: &Table<'_>, constants: &str) -> Result<Stri
     };
     let seen = if query.has("TimeGenerated") {
         "\"TimeGenerated\""
+    } else if query.has("EndTimeUtc") {
+        "\"EndTimeUtc\""
     } else {
         NOW
     };
@@ -278,6 +292,7 @@ fn translate(
     counting: Counting,
     table: &Table<'_>,
     lookups: &Lookups,
+    compares: bool,
 ) -> Result<Query, String> {
     if program.stages.len() > MAX_STAGES {
         return Err("has too many steps".into());
@@ -295,7 +310,7 @@ fn translate(
             })
             .collect(),
         order: Vec::new(),
-        times: times(program),
+        compares,
         span: Some(0),
         regular: Cell::new(false),
         counting,
@@ -315,20 +330,6 @@ fn translate(
     })
 }
 
-/// The part of the time that a query asks for.
-fn times(program: &Program) -> [Option<&Expr>; 2] {
-    ["starttime", "endtime"].map(|wanted| {
-        program
-            .arguments
-            .iter()
-            .find(|(name, _)| {
-                name.as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
-            })
-            .map(|(_, value)| value)
-    })
-}
-
 struct Translator<'a> {
     table: &'a Table<'a>,
     lookups: &'a Lookups,
@@ -336,7 +337,9 @@ struct Translator<'a> {
     columns: Vec<Column>,
     /// How the rows are sorted, which is what `next` goes by.
     order: Vec<(String, bool)>,
-    times: [Option<&'a Expr>; 2],
+    /// Whether the parts of the query are about different times. If not, the run
+    /// chooses the time.
+    compares: bool,
     span: Option<i64>,
     regular: Cell<bool>,
     counting: Counting,
@@ -352,8 +355,10 @@ impl Translator<'_> {
             )
         };
         let condition = match name.to_ascii_lowercase().as_str() {
-            // The pipeline chooses the time.
-            "starttime" | "endtime" if is_time(value) => return Ok(()),
+            "starttime" | "endtime" if is_time(value) => {
+                self.limit_time(name, value);
+                return Ok(());
+            }
             "eventresult" if self.table.name == CONNECTIONS => compare("EventResult", "=="),
             "responsecodename" if self.table.name == LOOKUPS => {
                 match value {
@@ -366,6 +371,22 @@ impl Translator<'_> {
             _ => return Err(format!("uses the argument {name} of {}", self.table.name)),
         };
         self.stage(&Stage::Where(condition))
+    }
+
+    fn limit_time(&mut self, name: &str, value: &Expr) {
+        // The end of the run is the end of the logs that it gets.
+        let Some(before) = ago(value).filter(|_| self.compares) else {
+            return;
+        };
+        let sign = if name.eq_ignore_ascii_case("starttime") {
+            ">="
+        } else {
+            "<"
+        };
+        self.sql = format!(
+            "SELECT * FROM ({}) WHERE \"TimeGenerated\" {sign} {END} - {before}",
+            self.sql
+        );
     }
 
     fn stage(&mut self, stage: &Stage) -> Result<(), String> {
@@ -408,7 +429,8 @@ impl Translator<'_> {
                 self.select(columns, "")?;
                 self.order.clear();
             }
-            Stage::InnerJoin(other, on) => self.join(other, on)?,
+            Stage::InnerJoin(other, on) => self.join(other, on, false)?,
+            Stage::AntiJoin(other, on) => self.join(other, on, true)?,
             Stage::Project(items) => {
                 let mut results = Vec::new();
                 for item in items {
@@ -468,18 +490,20 @@ impl Translator<'_> {
             .collect()
     }
 
-    fn join(&mut self, other: &Program, on: &[String]) -> Result<(), String> {
+    /// With `without`, keeps the rows that the other query has no match for.
+    fn join(&mut self, other: &Program, on: &[String], without: bool) -> Result<(), String> {
         let table = Table::of(&other.table, self.lookups)?;
-        // One run gets the same logs for both sides.
-        if times(other) != self.times {
-            return Err("compares two different times".into());
-        }
-        let other = translate(other, self.counting, &table, self.lookups)?;
+        let other = translate(other, self.counting, &table, self.lookups, self.compares)?;
         let mut columns: Vec<(String, Sql)> = self.kept(|_| true);
         for (_, value) in &mut columns {
             value.text = format!("one.{}", value.text);
         }
-        for column in &other.columns {
+        let added = if without {
+            &[]
+        } else {
+            other.columns.as_slice()
+        };
+        for column in added {
             let mut name = column.name.clone();
             if self.columns.iter().any(|known| known.name == name) {
                 name.push('1');
@@ -507,7 +531,8 @@ impl Translator<'_> {
             conditions.push(format!("one.{0} = other.{0}", quote(name)));
         }
         let end = format!(
-            " AS one JOIN ({}) AS other ON {}",
+            " AS one {} JOIN ({}) AS other ON {}",
+            if without { "LEFT ANTI" } else { "INNER" },
             other.sql,
             conditions.join(" AND ")
         );
@@ -673,6 +698,7 @@ impl Translator<'_> {
             "in" | "!in" | "has_any" => {
                 return self.list(operator, left, right);
             }
+            "contains" | "!contains" => return self.contains(operator, left, right),
             "and" => "AND",
             "or" => "OR",
             other => other,
@@ -710,6 +736,23 @@ impl Translator<'_> {
         let not = if operator == "!in" { "NOT " } else { "" };
         Ok(Sql {
             text: format!("({} {not}IN ({}))", left.text, texts.join(", ")),
+            known: left.known,
+        })
+    }
+
+    /// Whether text has this text anywhere in it, in capitals or not.
+    fn contains(&self, operator: &str, left: &Expr, right: &Expr) -> Result<Sql, String> {
+        let Expr::Text(part) = right else {
+            return Err("looks for text that is not supported".into());
+        };
+        let left = self.value(left)?;
+        let sign = if operator == "!contains" { "=" } else { ">" };
+        Ok(Sql {
+            text: format!(
+                "(strpos(lower(coalesce(CAST({} AS VARCHAR), '')), {}) {sign} 0)",
+                left.text,
+                string_literal(&part.to_lowercase())
+            ),
             known: left.known,
         })
     }
@@ -847,6 +890,15 @@ impl Translator<'_> {
                     known: later.known && earlier.known,
                 })
             }
+            // Without a range, only the same address matches. KQL also leaves out
+            // every IPv6 address here, which would hide those devices.
+            ("ipv4_is_match", [left, right]) => {
+                let range = |value: &Expr| matches!(value, Expr::Text(text) if text.contains('/'));
+                if range(left) || range(right) {
+                    return Err("uses an address range that is not supported".into());
+                }
+                self.operator("==", left, right)
+            }
             ("ipv4_is_private", [value]) => {
                 let value = self.value(value)?;
                 Ok(Sql {
@@ -915,13 +967,19 @@ impl Translator<'_> {
 
 /// Whether a value is a time before or at the run, such as `ago(1h)`.
 fn is_time(value: &Expr) -> bool {
-    let Expr::Call(function, arguments) = value else {
-        return false;
-    };
-    matches!(
-        (function.as_str(), arguments.as_slice()),
-        ("now", []) | ("ago", [(None, Expr::Time(_))])
-    )
+    ago(value).is_some()
+        || matches!(value, Expr::Call(name, arguments) if name == "now" && arguments.is_empty())
+}
+
+/// The time in `ago(1h)`.
+fn ago(value: &Expr) -> Option<i64> {
+    match value {
+        Expr::Call(name, arguments) if name == "ago" => match arguments.as_slice() {
+            [(None, Expr::Time(time))] => Some(*time),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The length of the periods in `bin(TimeGenerated, 1h)`.

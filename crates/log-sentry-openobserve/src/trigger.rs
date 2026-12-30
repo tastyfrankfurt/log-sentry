@@ -646,6 +646,7 @@ mod tests {
             level: Level::High,
             search: String::new(),
             period_minutes: 15,
+            look_back_minutes: None,
             origin: Origin::Sigma,
         };
         for condition in [

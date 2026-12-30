@@ -15,7 +15,7 @@ flowchart TD
     weekly -->|no| daily{"A day since Microsoft's<br/>rules were checked?"}
     daily -->|yes| sentinel["Update Microsoft's rules<br/>if there is a new commit"] --> count
     daily -->|no| count
-    count["Run the Sigma rules that<br/>count over a long time"] --> lists["Compare logs with the lists,<br/>if an hour has passed"]
+    count["Run the rules that<br/>need a long time"] --> lists["Compare logs with the lists,<br/>if an hour has passed"]
     lists --> tick
 ```
 
@@ -54,15 +54,21 @@ The code is in [updater.rs](../crates/log-sentry-detection/src/updater.rs).
 ```mermaid
 flowchart LR
     rule["Installed rule"] --> kind{"Sigma rule that counts over<br/>more than 15 minutes?"}
-    kind -->|no| pipe["Scheduled pipeline<br/>OpenObserve runs it"]
+    kind -->|no| back{"Compares with<br/>earlier days?"}
+    back -->|no| pipe["Scheduled pipeline<br/>OpenObserve runs it"]
     kind -->|yes| service["The rules service<br/>runs it every 15 minutes"]
+    back -->|yes| daily["The rules service<br/>runs it once a day"]
     logs[("unifi, pihole")] --> pipe
     logs --> service
+    logs --> daily
     pipe -->|"at most 100 rows a run"| sigma[("sigma_alerts")]
     service -->|"at most 100 rows a run"| sigma
+    daily -->|"at most 100 rows a run"| sigma
 ```
 
 OpenObserve covers each period once, so a rule that counts over a day would only run at midnight. The `rules` service runs those itself, over a window that moves. If the service stops, the pipelines carry on but these rules do not run.
+
+Two of Microsoft's DNS rules compare the last day with the nine days before. A pipeline cannot do that, because it only gets the logs since its last run. So the `rules` service searches all ten days itself, once a day. If fewer than three of the earlier days have lookups, everything would look new. The rule then waits, and the service looks again an hour later.
 
 The pipelines have names that start with `log_sentry_sigma_`. log-sentry changes no others.
 

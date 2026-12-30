@@ -122,7 +122,7 @@ The Sigma rules keep their own licence, the [Detection Rule License](https://git
 
 ### Microsoft Sentinel's rules
 
-log-sentry also downloads two of Microsoft's sets of rules: [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials) for network connections and [DNS Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/DNS%20Essentials) for lookups. They are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules for connections and three of the nine for DNS could be used:
+log-sentry also downloads two of Microsoft's sets of rules: [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials) for network connections and [DNS Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/DNS%20Essentials) for lookups. They are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules for connections and five of the nine for DNS could be used:
 
 | Rule | What it finds |
 |---|---|
@@ -134,14 +134,17 @@ log-sentry also downloads two of Microsoft's sets of rules: [Network Session Ess
 | Excessive NXDOMAIN DNS queries | A device with more than 200 lookups of names that don't exist in 15 minutes. `failed_lookups` checks the same every 5 minutes, so both can report it. |
 | DNS queries with errors from different clients | Two or more devices whose lookup of the same name failed within 10 minutes, as infected devices with the same malware do. Two phones with the same app can do this too. |
 | Ngrok reverse proxy | A device that looked up a name of Ngrok, a service that makes a device at home reachable from the internet |
+| Potential DGA, static threshold | A device that looked up more than 100 names that don't exist in the last day, but on none of the nine days before. Malware does this if it makes up names until it finds its owner's server. |
+| Rare client with many reverse DNS lookups | A device that asked for the names of more than 10 addresses in the last day, but on none of the nine days before. Programs that scan a network do this. |
 
-- **OpenObserve runs them once an hour**, each time on the hour before.
+- **OpenObserve runs them once an hour**, each time on the hour before. The last two are different.
+- **The last two compare the last day with the nine days before.** The `rules` service runs them once a day. They need at least three earlier days with lookups in OpenObserve, and wait until there are that many. With fewer than nine days they still run, but may report a device that does this regularly. `rules update` says how many days it found. If OpenObserve deletes your `pihole` logs sooner, keep them for at least 10 days.
 - **Slow beacons:** Microsoft's beaconing rule needs more than 15 connections in an hour, and misses devices that make other connections in between. So log-sentry also installs a changed version, "counted per day". It runs once a day, at midnight UTC, and looks at the time between connections with the same address and port. That finds connections up to about 90 minutes apart. Neither version finds malware that varies its timing.
 - **The rules for connections only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
 - **Who asked for a failed name:** Pi-hole's line about it doesn't say. So a lookup counts as failed if the same name failed at about the same time, from 5 seconds before the lookup to 10 seconds after it.
 - **Other errors need Unbound:** Pi-hole logs the errors `SERVFAIL` and `REFUSED` without the name. The rule about different clients sees them only if Unbound [logs its answers](#devices-that-ask-unbound-directly).
 - **The rule about different clients may be held back.** Like any medium rule, it is not installed if it matches more than 5 devices in your last 7 days of logs. `rules update` then says so.
-- **DNS rules that are skipped:** four compare with what is normal, using a function that OpenObserve doesn't have, and two need 10 days of logs at once.
+- **DNS rules that are skipped:** four learn what is normal from 14 days of logs, using a function that OpenObserve doesn't have.
 - **If the download fails**, the installed ones stay.
 - **To turn all of them off**, set `LOG_SENTRY_SENTINEL_RULES=false`. To turn one off, use `rules disable`.
 
@@ -498,7 +501,7 @@ Outside tests, CI rejects `#[allow(...)]` and `#[expect(...)]`, so fix the findi
 
 The Docker image and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
 
-Two tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a throwaway instance. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
+Two tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a new, throwaway instance. Some logs are 11 days old, so start it with `ZO_INGEST_ALLOWED_UPTO=480`. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
 
 ```sh
 cargo test -p sentry-detect --test detectors -- --ignored

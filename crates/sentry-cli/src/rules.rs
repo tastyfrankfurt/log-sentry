@@ -371,6 +371,13 @@ fn describe(report: &Report, dry_run: bool) -> String {
     for (rule, reason) in &report.noisy {
         lines.push(format!("{}: {reason}", line(rule)));
     }
+    lines.push(format!(
+        "short of older logs: {}",
+        report.short_of_logs.len()
+    ));
+    for (rule, effect) in &report.short_of_logs {
+        lines.push(format!("{}: {effect}", line(rule)));
+    }
     lines.push(format!("held back: {}", report.held_back.len()));
     for (rule, reason) in &report.held_back {
         lines.push(format!("{}: {reason}", line(rule)));

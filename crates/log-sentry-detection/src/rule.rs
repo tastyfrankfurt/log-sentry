@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::INTERVAL_MINUTES;
+use sentry_core::TimeRange;
+
+use crate::{INTERVAL_MINUTES, MINUTE};
 
 const MAX_TEXT: usize = 300;
 
@@ -47,8 +49,25 @@ pub struct Rule {
     /// How much time one run covers. If the log store runs it, also how often.
     #[serde(default = "default_minutes")]
     pub period_minutes: u32,
+    /// For a rule that compares one period with the time before it: how much
+    /// time its search needs in all. log-sentry then runs it once each period.
+    /// The times in its query count back from the end of the range that
+    /// [`crate::DetectionModule::search`] gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_back_minutes: Option<u32>,
     #[serde(default)]
     pub origin: Origin,
+}
+
+impl Rule {
+    /// The time that a run at `end` has to search.
+    pub fn range(&self, end: i64) -> TimeRange {
+        let minutes = self.look_back_minutes.unwrap_or(self.period_minutes);
+        TimeRange {
+            start: end.saturating_sub(i64::from(minutes) * MINUTE),
+            end,
+        }
+    }
 }
 
 fn default_minutes() -> u32 {

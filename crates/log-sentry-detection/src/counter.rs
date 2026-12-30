@@ -1,16 +1,20 @@
 use std::{collections::BTreeMap, path::Path};
 
-use sentry_core::{StateError, StateFile, TimeRange};
+use sentry_core::{StateError, StateFile};
 use serde_json::Value;
-use tracing::error;
+use tracing::{error, info};
 
-use crate::{DELAY_MINUTES, DetectionModule, INTERVAL_MINUTES, MINUTE, Match, ModuleError, Rule};
+use crate::{
+    DELAY_MINUTES, DetectionModule, INTERVAL_MINUTES, MINUTE, Match, ModuleError, Rule,
+    history::History,
+};
 
 const FILE_NAME: &str = "counting.json";
 /// The most matches to store from one run of a rule.
 const MAX_ROWS: usize = 100;
 /// The timer is not exact, so a rule can run this much early.
 const TOLERANCE: i64 = MINUTE;
+const HOUR: i64 = 60 * MINUTE;
 
 /// When each rule last ran, by its id.
 type Progress = BTreeMap<String, i64>;
@@ -31,7 +35,8 @@ impl Counter {
     }
 
     /// Runs those of `rules` that are due and stores their matches. Returns how
-    /// many there were. A rule that fails is tried again next time.
+    /// many there were. A rule that fails is tried again next time, and one that
+    /// needs older logs in an hour.
     pub(crate) async fn run(
         &self,
         module: &dyn DetectionModule,
@@ -43,7 +48,11 @@ impl Counter {
         let mut progress = Progress::new();
         let mut count = 0;
         for rule in rules.iter().filter(|rule| !module.schedules(rule)) {
-            let interval = i64::from(INTERVAL_MINUTES) * MINUTE;
+            let minutes = match rule.look_back_minutes {
+                Some(_) => rule.period_minutes,
+                None => INTERVAL_MINUTES,
+            };
+            let interval = i64::from(minutes) * MINUTE;
             let last = before.get(&rule.id).copied().filter(|last| *last <= end);
             if let Some(last) = last
                 && end - last + TOLERANCE < interval
@@ -52,8 +61,12 @@ impl Counter {
                 continue;
             }
             let since = last.unwrap_or(end.saturating_sub(interval));
-            match store(module, rule, end, since).await {
-                Ok(matches) => {
+            match run_one(module, rule, end, since).await {
+                Ok(None) => {
+                    let next = end.saturating_add(HOUR).saturating_sub(interval);
+                    progress.insert(rule.id.clone(), next.min(end));
+                }
+                Ok(Some(matches)) => {
                     count += matches;
                     progress.insert(rule.id.clone(), end);
                 }
@@ -74,22 +87,39 @@ impl Counter {
     }
 }
 
+/// Returns `None` if the logs do not go back far enough yet.
+async fn run_one(
+    module: &dyn DetectionModule,
+    rule: &Rule,
+    end: i64,
+    since: i64,
+) -> Result<Option<usize>, ModuleError> {
+    if let Some(history) = History::of(module, rule, end).await?
+        && !history.is_enough()
+    {
+        let problem = history.problem();
+        info!(rule = rule.id, problem, "did not run a rule");
+        return Ok(None);
+    }
+    Ok(Some(store(module, rule, end, since).await?))
+}
+
 async fn store(
     module: &dyn DetectionModule,
     rule: &Rule,
     end: i64,
     since: i64,
 ) -> Result<usize, ModuleError> {
-    let range = TimeRange {
-        start: end.saturating_sub(i64::from(rule.period_minutes) * MINUTE),
-        end,
-    };
     let matches: Vec<Match> = module
-        .search(rule, range, MAX_ROWS)
+        .search(rule, rule.range(end), MAX_ROWS)
         .await?
         .into_iter()
-        // The runs overlap, and an earlier one has already stored the rest.
+        // The runs overlap, and an earlier one has already stored the rest. Those
+        // of a rule that looks back only overlap in what it compares with.
         .filter(|row| {
+            if rule.look_back_minutes.is_some() {
+                return true;
+            }
             let seen = row.get("last_seen").and_then(Value::as_i64);
             seen.is_some_and(|time| time >= since)
         })

@@ -4,6 +4,8 @@ use super::token::{Token, tokens};
 
 /// How deep expressions can be nested.
 const MAX_DEPTH: usize = 40;
+/// How often a query can use functions of its own.
+const MAX_CALLS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -41,8 +43,11 @@ pub enum Stage {
     Expand(String),
     /// Every pair of rows from both queries that have the same values in these
     /// columns. A column of the second query whose name is taken gets a `1` at
-    /// the end. This is the only kind of join that is read.
+    /// the end.
     InnerJoin(Box<Program>, Vec<String>),
+    /// The rows of the first query that have no such pair, with only its columns.
+    /// Other kinds of join are not read.
+    AntiJoin(Box<Program>, Vec<String>),
     /// Fixes the order of the rows, which every stage here does anyway.
     Serialize,
 }
@@ -54,10 +59,43 @@ pub struct Program {
     pub stages: Vec<Stage>,
 }
 
+impl Program {
+    /// The part of the time that the query asks for: its `starttime` and
+    /// `endtime`. There is none if it is all the time, or if it ends at the run.
+    pub fn times(&self) -> [Option<&Expr>; 2] {
+        ["starttime", "endtime"].map(|wanted| {
+            self.arguments
+                .iter()
+                .find(|(name, _)| {
+                    name.as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+                })
+                .map(|(_, value)| value)
+                .filter(|value| !matches!(value, Expr::Call(name, _) if name == "now"))
+        })
+    }
+
+    /// Whether it joins queries about different times. If not, a run can simply
+    /// give all of them the same logs.
+    pub fn compares_times(&self) -> bool {
+        self.joined()
+            .any(|other| other.times() != self.times() || other.compares_times())
+    }
+
+    fn joined(&self) -> impl Iterator<Item = &Self> {
+        self.stages.iter().filter_map(|stage| match stage {
+            Stage::InnerJoin(other, _) | Stage::AntiJoin(other, _) => Some(other.as_ref()),
+            _ => None,
+        })
+    }
+}
+
 pub fn parse(text: &str) -> Result<Program, String> {
     let mut parser = Parser {
         tokens: tokens(text)?.into_iter().peekable(),
         constants: HashMap::new(),
+        functions: HashMap::new(),
+        calls: 0,
         depth: 0,
     };
     let program = parser.program()?;
@@ -72,7 +110,17 @@ struct Parser {
     /// The values of `let`. They are only ever single values, so using one
     /// many times cannot make the query huge.
     constants: HashMap<String, Expr>,
+    /// Queries that `let` gives a name. One cannot use another, so that using
+    /// them cannot make the query huge.
+    functions: HashMap<String, Function>,
+    calls: usize,
     depth: usize,
+}
+
+/// A query with values that are filled in where it is used.
+struct Function {
+    parameters: Vec<String>,
+    body: Vec<Token>,
 }
 
 impl Parser {
@@ -80,6 +128,12 @@ impl Parser {
         while self.take_word("let") {
             let name = self.name()?;
             self.expect("=")?;
+            if self.starts_function() {
+                let function = self.function()?;
+                self.expect(";")?;
+                self.functions.insert(name, function);
+                continue;
+            }
             let value = self.expression()?;
             if !is_constant(&value) {
                 return Err(format!("builds {name} from other data"));
@@ -92,6 +146,38 @@ impl Parser {
         Ok(program)
     }
 
+    /// Whether `(name:` comes next, which starts the parameters of a function.
+    fn starts_function(&self) -> bool {
+        let mut next = self.tokens.clone();
+        next.next() == Some(Token::Symbol("("))
+            && matches!(next.next(), Some(Token::Name(_)))
+            && next.next() == Some(Token::Symbol(":"))
+    }
+
+    fn function(&mut self) -> Result<Function, String> {
+        self.expect("(")?;
+        let mut parameters = Vec::new();
+        loop {
+            parameters.push(self.name()?);
+            self.expect(":")?;
+            // The type, which the values show as well.
+            self.name()?;
+            if self.take(")") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        self.expect("{")?;
+        let mut body = Vec::new();
+        loop {
+            match self.tokens.next() {
+                Some(Token::Symbol("}")) => return Ok(Function { parameters, body }),
+                Some(token) => body.push(token),
+                None => return Err("ends too early".into()),
+            }
+        }
+    }
+
     /// A table and the stages after it.
     fn pipeline(&mut self) -> Result<Program, String> {
         let table = self.name()?;
@@ -100,7 +186,24 @@ impl Parser {
         } else {
             Vec::new()
         };
-        let mut stages = Vec::new();
+        let Program {
+            table,
+            arguments,
+            mut stages,
+        } = match self.functions.get(&table) {
+            Some(function) => {
+                self.calls += 1;
+                if self.calls > MAX_CALLS {
+                    return Err(format!("uses {table} too many times"));
+                }
+                function.fill_in(arguments, &self.constants)?
+            }
+            None => Program {
+                table,
+                arguments,
+                stages: Vec::new(),
+            },
+        };
         while self.take("|") {
             stages.push(self.stage()?);
         }
@@ -169,9 +272,11 @@ impl Parser {
         } else {
             "innerunique".into()
         };
-        if kind != "inner" {
-            return Err(format!("uses a join of the kind {kind}"));
-        }
+        let stage = match kind.as_str() {
+            "inner" => Stage::InnerJoin,
+            "leftanti" | "anti" | "leftantisemi" => Stage::AntiJoin,
+            _ => return Err(format!("uses a join of the kind {kind}")),
+        };
         self.expect("(")?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -183,7 +288,7 @@ impl Parser {
         if !self.take_word("on") {
             return Err("uses join without on".into());
         }
-        Ok(Stage::InnerJoin(Box::new(other), self.names()?))
+        Ok(stage(Box::new(other), self.names()?))
     }
 
     fn names(&mut self) -> Result<Vec<String>, String> {
@@ -273,7 +378,19 @@ impl Parser {
         const LEVELS: [&[&str]; 5] = [
             &["or"],
             &["and"],
-            &["==", "!=", "<=", ">=", "<", ">", "in", "!in", "has_any"],
+            &[
+                "==",
+                "!=",
+                "<=",
+                ">=",
+                "<",
+                ">",
+                "in",
+                "!in",
+                "has_any",
+                "contains",
+                "!contains",
+            ],
             &["+", "-"],
             &["*", "/"],
         ];
@@ -282,7 +399,7 @@ impl Parser {
         };
         let mut left = self.binary(level + 1)?;
         let mut count = 0;
-        while let Some(operator) = self.operator(operators) {
+        while let Some(operator) = self.operator(operators)? {
             // Each one nests the result deeper.
             count += 1;
             if count > MAX_DEPTH {
@@ -294,12 +411,15 @@ impl Parser {
         Ok(left)
     }
 
-    fn operator(&mut self, operators: &[&'static str]) -> Option<&'static str> {
+    fn operator(&mut self, operators: &[&'static str]) -> Result<Option<&'static str>, String> {
         if operators.contains(&"!in") && self.tokens.peek() == Some(&Token::Symbol("!")) {
             self.tokens.next();
-            // Anything else after "!" is an error when the value is read.
-            self.take_word("in");
-            return Some("!in");
+            let word = self.name()?;
+            return match word.as_str() {
+                "in" => Ok(Some("!in")),
+                "contains" => Ok(Some("!contains")),
+                _ => Err(format!("uses the operator !{word}")),
+            };
         }
         let found = operators.iter().find(|operator| {
             self.tokens.peek().is_some_and(|token| match token {
@@ -307,9 +427,11 @@ impl Parser {
                 Token::Name(name) => name == *operator,
                 _ => false,
             })
-        })?;
-        self.tokens.next();
-        Some(found)
+        });
+        if found.is_some() {
+            self.tokens.next();
+        }
+        Ok(found.copied())
     }
 
     fn value(&mut self) -> Result<Expr, String> {
@@ -411,6 +533,38 @@ impl Parser {
             self.tokens.next();
         }
         found
+    }
+}
+
+impl Function {
+    fn fill_in(
+        &self,
+        arguments: Vec<(Option<String>, Expr)>,
+        constants: &HashMap<String, Expr>,
+    ) -> Result<Program, String> {
+        if arguments.len() != self.parameters.len() {
+            return Err("does not give a function all its values".into());
+        }
+        let mut constants = constants.clone();
+        for (parameter, (name, value)) in self.parameters.iter().zip(arguments) {
+            if name.is_some_and(|name| name != *parameter) {
+                return Err("gives a function its values in another order".into());
+            }
+            constants.insert(parameter.clone(), value);
+        }
+        let mut parser = Parser {
+            tokens: self.body.clone().into_iter().peekable(),
+            constants,
+            functions: HashMap::new(),
+            calls: 0,
+            depth: 0,
+        };
+        let program = parser.pipeline()?;
+        parser.take(";");
+        match parser.tokens.next() {
+            None => Ok(program),
+            Some(token) => Err(unexpected(&token)),
+        }
     }
 }
 

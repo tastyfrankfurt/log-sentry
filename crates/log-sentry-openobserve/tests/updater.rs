@@ -859,8 +859,10 @@ async fn microsofts_rules_for_dns_are_used_too() {
              | extend Rest = iff(At != -1, substring(DnsQuery, At + 1), DnsQuery)",
         ),
         join("", failed),
-        join("kind=leftanti ", failed),
-        join("kind=inner ", "_Im_Dns(starttime=ago(1d))"),
+        join("kind=leftouter ", failed),
+        "\n  _Im_NetworkSession | join kind=inner (_Im_NetworkSession(endtime=ago(5m))) on SrcIpAddr".into(),
+        lookups("where DnsQuery !has 'x'"),
+        lookups("where ipv4_is_match(SrcIpAddr, '10.0.0.0/8')"),
         join("kind=inner ", "OtherTable"),
         "\n  _Im_Dns(responsecodename='SERVFAIL')".into(),
         lookups("where DnsQuery has_any ('a|b')"),
@@ -904,8 +906,10 @@ async fn microsofts_rules_for_dns_are_used_too() {
         reasons,
         [
             "uses a join of the kind innerunique",
-            "uses a join of the kind leftanti",
+            "uses a join of the kind leftouter",
             "compares two different times",
+            "uses the operator !has",
+            "uses an address range that is not supported",
             "reads OtherTable",
             "looks for a result that these logs do not have",
             "looks for words that are not supported",
@@ -1034,4 +1038,86 @@ async fn a_daily_check_only_changes_microsofts_rules() {
     );
     let paused = setup.updater.update_sentinel(later).await;
     assert!(matches!(paused, Err(UpdateError::Paused)));
+}
+
+/// Who made up names in the last day, but not in the nine days before.
+const COMPARES: &str = "
+  let limit = 3;
+  let failed = (from: datetime, to: datetime) {
+    _Im_Dns(responsecodename='NXDOMAIN', starttime=from, endtime=to)
+    | where DnsQuery !contains '/' and DnsQuery contains 'Example'
+  };
+  failed(from=ago(1d), to=now())
+  | summarize Names=dcount(DnsQuery) by SrcIpAddr
+  | where Names > limit
+  | join kind=leftanti (failed(ago(10d), ago(1d))
+    | summarize Names=dcount(DnsQuery) by SrcIpAddr, bin(TimeGenerated, 1d)
+    | where Names > limit) on SrcIpAddr";
+
+#[tokio::test]
+async fn a_rule_that_looks_back_runs_once_a_day() {
+    const MINUTE: i64 = 60_000_000;
+    const DAY: i64 = 24 * 60 * MINUTE;
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    let (path, text) = sentinel_rule(10, "10d", COMPARES);
+    let anomaly = sentinel_rule(11, "14d", "\n  _Im_Dns | make-series count()");
+    let files = vec![
+        (path, text.replace("Frequency: 1h", "Frequency: 1d")),
+        anomaly,
+    ];
+    setup.world.lock().unwrap().sentinel = sentinel_files(files);
+    let devices: Vec<Value> = (0..6)
+        .map(|n| json!({ "device": format!("192.168.1.{n}"), "last_seen": NOW - DAY / 2 }))
+        .collect();
+    setup.world.lock().unwrap().searches = vec![("ANTI JOIN", 200, json!({ "hits": devices }))];
+
+    // Without older logs, everything looks new to it.
+    let report = setup.updater.update(NOW, false).await.unwrap();
+    assert_eq!(report.held_back, []);
+    let short: Vec<_> = report.short_of_logs.iter().map(|(_, it)| it).collect();
+    assert_eq!(
+        short,
+        ["waits for lookups from 3 earlier days, there are 0"]
+    );
+    assert_eq!(report.skipped[0].reason, "needs 14d of logs");
+    let state = setup.updater.state().unwrap();
+    let installed = state.installed.rules.iter().find(|rule| rule.id == id(10));
+    let installed = installed.unwrap();
+    assert_eq!(installed.period_minutes, 24 * 60);
+    assert_eq!(installed.look_back_minutes, Some(10 * 24 * 60));
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.installed(), [&name(1)], "it is not a pipeline");
+        assert!(world.ranges.contains(&(NOW - 10 * DAY, NOW)));
+        world.ranges.clear();
+    }
+    assert_eq!(setup.updater.count(NOW).await.unwrap(), 0);
+    // It asks again after an hour, and not each time.
+    let asked = setup.world.lock().unwrap().ranges.len();
+    assert_eq!(asked, 9);
+    setup.updater.count(NOW + 15 * MINUTE).await.unwrap();
+    assert_eq!(setup.world.lock().unwrap().ranges.len(), asked);
+
+    let lookup = json!({ "client": "192.168.1.9", "domain": "a.example", "times": 1,
+        "first_seen": NOW, "last_seen": NOW });
+    {
+        let mut world = setup.world.lock().unwrap();
+        let hits = json!({ "hits": [lookup] });
+        world.searches.push(("AS times", 200, hits));
+        world.ranges.clear();
+    }
+    let now = NOW + 60 * MINUTE;
+    assert_eq!(setup.updater.count(now).await.unwrap(), 6);
+    {
+        let world = setup.world.lock().unwrap();
+        let end = world.written[0]["_timestamp"].as_i64().unwrap();
+        assert!(world.ranges.contains(&(end - 10 * DAY, end)));
+    }
+    assert_eq!(setup.updater.count(now + DAY / 2).await.unwrap(), 0);
+    assert_eq!(setup.updater.count(now + DAY).await.unwrap(), 6);
+
+    // Now it can be judged like any other rule.
+    let report = setup.updater.update(NOW, true).await.unwrap();
+    assert!(report.short_of_logs.is_empty());
+    assert_eq!(report.noisy.len(), 1);
 }

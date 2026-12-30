@@ -17,13 +17,13 @@ use serde_json::json;
 /// Every word that log-sentry writes itself.
 const WORDS: &str = "select from where group by order as and or not in is null like between \
     case when then else end cast try_cast coalesce split_part substr bigint varchar double true \
-    false over partition asc desc lead first_value array_agg join left semi anti on one other asked failed union all unnest strpos array_length re_match distinct count sum min \
+    false over partition asc desc lead first_value array_agg join left semi anti on one other asked failed union all unnest strpos array_length re_match distinct count sum min inner lower \
     max avg now to_unixtime _timestamp log_type message src_ip dst_ip dst_port action device target detail \
     matches seen last_seen first_seen client domain qtype rcode rtrim log_type rule_id rule_title rule_level rule_author rule_about \
     rule_url source_stream e";
 
 /// Pieces of a query. Random text would hardly ever be one.
-const PIECES: [&str; 85] = [
+const PIECES: [&str; 96] = [
     "let a = 5;",
     "let b = dynamic(['x', \"y\"]);",
     "_Im_NetworkSession",
@@ -109,6 +109,17 @@ const PIECES: [&str; 85] = [
     "has_any ('x')",
     "10min",
     "-1",
+    "let f = (s: datetime, e: datetime) { _Im_Dns(starttime=s, endtime=e)",
+    "};",
+    "f(s=ago(1d), e=now())",
+    "f(ago(10d), ago(1d))",
+    "join kind=leftanti (f(ago(10d), ago(1d))",
+    "join kind=leftanti (_Im_Dns(starttime=ago(10d), endtime=ago(1d))",
+    "contains 'x'",
+    "!contains '/'",
+    "ipv4_is_match('127.0.0.1',",
+    "{",
+    "}",
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -185,7 +196,9 @@ fuzz_target!(|input: Input| {
     let (rules, _) = convert_sentinel(&input.commit, &[file], &converter);
     for rule in rules {
         assert!(rule.search.len() < 2_000_000, "a huge search");
-        let rest = without_literals(&rule.search).expect("every literal ends");
+        // Filled in with a number for each run.
+        let search = rule.search.replace("{{end}}", "0");
+        let rest = without_literals(&search).expect("every literal ends");
         assert!(
             !rest.contains("--") && !rest.contains("/*"),
             "a comment in {rest}"
