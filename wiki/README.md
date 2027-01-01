@@ -32,4 +32,4 @@ flowchart LR
 3. **Check:** code compares the evidence in the answer with the log lines. An answer that fails twice goes to manual review.
 4. **Store and alert:** every result is stored. Alerts are only sent for the results that you choose.
 
-The diagrams use [Mermaid](https://mermaid.js.org/), which GitHub shows as pictures. The pages describe version 0.3.1 and the changes on `main` up to December 2026. If a page and the code disagree, the code is right.
+The diagrams use [Mermaid](https://mermaid.js.org/), which GitHub shows as pictures. The pages describe version 0.6.0 and the changes on `main` up to January 2027. If a page and the code disagree, the code is right.

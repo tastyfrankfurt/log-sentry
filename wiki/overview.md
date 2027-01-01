@@ -47,7 +47,7 @@ log-sentry does not collect logs. Something else has to send UniFi's logs to the
 |---|---|---|
 | `log-sentry` | always on | Checks every 30 seconds that the model is loaded |
 | `detect` | `detect` | Every 5 minutes after the last scan. The review of rule matches is once an hour |
-| `rules` | `rules` | Wakes every 15 minutes. Sigma is updated weekly, Microsoft's rules are checked daily, and logs are compared with the lists hourly |
+| `rules` | `rules` | Wakes every 15 minutes. Sigma is updated weekly, Microsoft's rules are checked daily, and logs are compared with the lists hourly. It also runs the few rules that need a day or more of logs |
 | `control` | `control` | Once an hour |
 | `replay` | `replay` | Once, when you start it |
 
@@ -59,6 +59,7 @@ The services do not call each other. One writes to a stream in OpenObserve, and 
 flowchart LR
     unifi[("unifi")]
     pihole[("pihole")]
+    unbound[("unbound<br/>optional")]
     sigma[("sigma_alerts")]
     tests[("log_sentry_replay")]
     triage[("llm_triage")]
@@ -73,12 +74,15 @@ flowchart LR
 
     unifi --> pipelines
     pihole --> pipelines
+    unbound --> pipelines
     unifi --> rules
     pihole --> rules
+    unbound --> rules
     pipelines --> sigma
     rules --> sigma
     unifi --> detect
     pihole --> detect
+    unbound --> detect
     sigma --> detect
     tests --> detect
     detect --> triage
@@ -94,7 +98,7 @@ The arrows leave out one detail: `replay` also searches `unifi` and `pihole`, to
 This has two effects:
 
 - **A service can stop for a while without losing work.** `detect`, `control` and the comparison with the lists continue from where they finished, up to 24 hours back. The rules that the `rules` service runs itself only look back over their own period.
-- **`detect` works without `rules`.** It then only finds what its own two checks see, and has no rule matches to review.
+- **`detect` works without `rules`.** It then only finds what its other three checks see: `ips_alert`, `pihole_bypass` and `failed_lookups`. It has no rule matches to review.
 
 ## What leaves your network
 

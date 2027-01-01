@@ -13,6 +13,7 @@
 | Rule | A detection rule from Sigma or Microsoft Sentinel |
 | List | A public list of known bad addresses or domains |
 | Match | One time that a rule or list reacted |
+| Slow activity | What a rule matched took 2 hours or more. The review then covers all of it, and counts the last 10 days |
 | Pipeline | A scheduled search in OpenObserve that stores matches |
 | Detection module | A crate that connects log-sentry to one log store |
 | Control module | A crate that connects log-sentry to one firewall |
