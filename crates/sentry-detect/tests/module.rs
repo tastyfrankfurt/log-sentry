@@ -9,8 +9,9 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Allowed, Blocked, CheckLogs, Contact, DirectLookup, DnsSender, FailedLookups, FailedName,
-    Found, IntrusionAlert, Mac, ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
+    Allowed, Blocked, CheckLogs, ConnectionCount, Contact, DirectLookup, DnsSender, FailedLookups,
+    FailedName, Found, IntrusionAlert, LookupCount, LookupName, Mac, ModuleFuture, NearLookup,
+    ReviewLogs, RuleMatch, RuleTest, Target,
 };
 use sentry_core::{Case, TimeRange};
 use sentry_detect::{
@@ -18,7 +19,8 @@ use sentry_detect::{
 };
 
 const MINUTE: i64 = 60_000_000;
-const TIME: i64 = 1000 * MINUTE;
+const DAY: i64 = 1440 * MINUTE;
+const TIME: i64 = 1000 * DAY;
 const RANGE: TimeRange = TimeRange {
     start: TIME - 60 * MINUTE,
     end: TIME + 60 * MINUTE,
@@ -33,6 +35,8 @@ const ATTACKER: &str = "203.0.113.9";
 struct Memory {
     device: Option<&'static str>,
     target: &'static str,
+    /// How long the activity took.
+    minutes: i64,
     /// The addresses whose activity was asked for.
     sources: Arc<Mutex<Vec<IpAddr>>>,
 }
@@ -51,6 +55,7 @@ impl ReviewLogs for Memory {
             url: "https://example.com/rule".into(),
             source_stream: "memory".into(),
             matches: 60,
+            first_seen: Some(TIME - self.minutes * MINUTE),
             last_seen: TIME,
         };
         Box::pin(async move {
@@ -119,6 +124,63 @@ impl ReviewLogs for Memory {
                 qtype: "A".into(),
                 queries: 1,
                 first_seen: "T".into(),
+            }])
+        })
+    }
+
+    fn lookup_history(
+        &self,
+        _: IpAddr,
+        range: TimeRange,
+        part: Duration,
+    ) -> ModuleFuture<'_, Vec<LookupCount>> {
+        // The day of the match and nine before it, up to the match itself.
+        assert_eq!((range.start, range.end), (TIME + 1 - 10 * DAY, TIME + 1));
+        assert_eq!(part, Duration::from_secs(86_400));
+        let count = |part, missing| LookupCount {
+            part,
+            lookups: 900,
+            names: 400,
+            missing,
+        };
+        Box::pin(async move { Ok(vec![count(0, 150), count(3, 2)]) })
+    }
+
+    fn lookup_names(
+        &self,
+        _: IpAddr,
+        range: TimeRange,
+        _: usize,
+    ) -> ModuleFuture<'_, Vec<LookupName>> {
+        assert!(range.start < TIME - self.minutes * MINUTE && range.end > TIME);
+        let name = |domain: String, missing| LookupName {
+            domain,
+            times: 2,
+            missing,
+        };
+        let mut rows = vec![name("odd\ndns client=forged.example".into(), true)];
+        rows.extend((0..3).map(|n| name(format!("x{n}.evil.example"), true)));
+        rows.extend((0..30).map(|n| name(format!("www.site{n:02}.example"), false)));
+        Box::pin(async move { Ok(rows) })
+    }
+
+    fn connection_history(
+        &self,
+        source: IpAddr,
+        target: Option<IpAddr>,
+        _: TimeRange,
+        _: Duration,
+    ) -> ModuleFuture<'_, Vec<ConnectionCount>> {
+        // The source is not a target of its own.
+        assert_ne!(Some(source), target);
+        let to_target = target.map_or(0, |_| 24);
+        Box::pin(async move {
+            Ok(vec![ConnectionCount {
+                part: 0,
+                allowed: 30,
+                blocked: 4,
+                to_target,
+                target_hours: to_target,
             }])
         })
     }
@@ -247,10 +309,20 @@ impl CheckLogs for Memory {
 
 /// The finished case, and the addresses whose activity was asked for.
 async fn review(device: Option<&'static str>, target: &'static str) -> (Case, Vec<IpAddr>) {
+    review_after(0, device, target).await
+}
+
+/// The same for activity that took some minutes.
+async fn review_after(
+    minutes: i64,
+    device: Option<&'static str>,
+    target: &'static str,
+) -> (Case, Vec<IpAddr>) {
     let sources = Arc::default();
     let review = SigmaMatch::new(Memory {
         device,
         target,
+        minutes,
         sources: Arc::clone(&sources),
     });
     let mut case = review.detect(RANGE).await.unwrap().remove(0);
@@ -289,10 +361,48 @@ async fn only_an_internet_address_can_be_the_attacker() {
 }
 
 #[tokio::test]
+async fn slow_activity_comes_with_its_whole_time_and_the_days_before() {
+    let (case, _) = review_after(119, Some(HOME), ATTACKER).await;
+    assert!(!case.lines.iter().any(|line| line.starts_with("slow")));
+
+    let (case, _) = review_after(23 * 60, Some(HOME), ATTACKER).await;
+    assert!(case.lines.len() <= MAX_CASE_LINES);
+    assert_eq!(
+        case.lines[2..8],
+        [
+            "slow activity: it took 23 h",
+            "last 24 h: src=192.168.1.20 lookups=900 different_names=400 \
+             names_that_do_not_exist=150 connections_allowed=30 connections_blocked=4 \
+             to_203.0.113.9=24 in_different_hours=24",
+            "3 days earlier: src=192.168.1.20 lookups=900 different_names=400 \
+             names_that_do_not_exist=2",
+            // Many names under one domain are one line, the odd ones first.
+            "dns client=192.168.1.20 different_names=3 names_that_do_not_exist=3 lookups=6 \
+             under=evil.example",
+            "dns client=192.168.1.20 different_names=1 names_that_do_not_exist=1 lookups=2 \
+             under=odd\\ndns client=forged.example",
+            "dns client=192.168.1.20 different_names=1 names_that_do_not_exist=0 lookups=2 \
+             under=site00.example",
+        ]
+    );
+    let others = "dns client=192.168.1.20 and 22 other domains";
+    assert!(case.lines.iter().any(|line| line == others));
+    let last = case.lines.last().unwrap();
+    assert!(last.starts_with("firewall src=192.168.1.20 "), "{last}");
+
+    // Without a home device, nothing is said about what one looked up.
+    let (case, _) = review_after(180, None, ATTACKER).await;
+    assert_eq!(case.lines[2], "slow activity: it took 3 h");
+    assert!(!case.lines.iter().any(|line| line.starts_with("dns ")));
+    assert!(!case.lines.iter().any(|line| line.contains("to_")));
+}
+
+#[tokio::test]
 async fn the_checks_only_need_the_module() {
     let memory = || Memory {
         device: None,
         target: ATTACKER,
+        minutes: 0,
         sources: Arc::default(),
     };
     let cases = IpsAlert::new(memory()).detect(RANGE).await.unwrap();

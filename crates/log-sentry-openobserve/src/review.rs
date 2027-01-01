@@ -1,16 +1,17 @@
 //! The searches for the review of the matches.
 
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Duration};
 
 use log_sentry_detection::{
-    Allowed, Blocked, Contact, Found, ModuleFuture, NearLookup, ReviewLogs, RuleMatch, RuleTest,
-    Target,
+    Allowed, Blocked, ConnectionCount, Contact, Found, LookupCount, LookupName, ModuleFuture,
+    NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
 };
 use sentry_core::TimeRange;
 
 use crate::{
-    OpenObserveClient, cef,
+    OpenObserveClient, SearchError, cef,
     client::Message,
+    sigma::firewall_events,
     sql::{Param, render},
 };
 
@@ -22,6 +23,12 @@ const DEVICE_BLOCKED_SQL: &str = include_str!("../sql/device_blocked.sql");
 const DEVICE_FIREWALL_SQL: &str = include_str!("../sql/device_firewall.sql");
 const DEVICE_DNS_SQL: &str = include_str!("../sql/device_dns.sql");
 
+const LOOKUP_HISTORY_SQL: &str = include_str!("../sql/lookup_history.sql");
+const LOOKUP_NAMES_SQL: &str = include_str!("../sql/lookup_names.sql");
+const CONNECTION_HISTORY_SQL: &str = include_str!("../sql/connection_history.sql");
+
+/// The most parts of a history.
+const MAX_PARTS: usize = 100;
 /// The most IPS alerts to look through for an address.
 const MAX_ALERTS: usize = 1000;
 
@@ -157,6 +164,78 @@ impl ReviewLogs for OpenObserveClient {
             );
             Ok(self.rows(&sql, range, limit).await?)
         })
+    }
+
+    fn lookup_history(
+        &self,
+        device: IpAddr,
+        range: TimeRange,
+        part: Duration,
+    ) -> ModuleFuture<'_, Vec<LookupCount>> {
+        Box::pin(async move {
+            let sql = render(
+                LOOKUP_HISTORY_SQL,
+                &[
+                    ("device", Param::Address(device)),
+                    ("end", Param::Integer(last(range))),
+                    ("length", Param::Integer(length(part))),
+                ],
+            );
+            let found = self.rows(&sql, range, MAX_PARTS).await;
+            Ok(if_stored(found)?)
+        })
+    }
+
+    fn lookup_names(
+        &self,
+        device: IpAddr,
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'_, Vec<LookupName>> {
+        Box::pin(async move {
+            let sql = render(LOOKUP_NAMES_SQL, &[("device", Param::Address(device))]);
+            Ok(if_stored(self.rows(&sql, range, limit).await)?)
+        })
+    }
+
+    fn connection_history(
+        &self,
+        source: IpAddr,
+        target: Option<IpAddr>,
+        range: TimeRange,
+        part: Duration,
+    ) -> ModuleFuture<'_, Vec<ConnectionCount>> {
+        Box::pin(async move {
+            let sql = render(
+                CONNECTION_HISTORY_SQL,
+                &[
+                    ("device", Param::Address(source)),
+                    ("target", Param::Addresses(target.as_slice())),
+                    ("end", Param::Integer(last(range))),
+                    ("length", Param::Integer(length(part))),
+                ],
+            )
+            .replace("{{events}}", &firewall_events());
+            let found = self.rows(&sql, range, MAX_PARTS).await;
+            Ok(if_stored(found)?)
+        })
+    }
+}
+
+/// The last moment in a range, because its end is not part of it.
+fn last(range: TimeRange) -> i64 {
+    range.end.saturating_sub(1)
+}
+
+fn length(part: Duration) -> i64 {
+    i64::try_from(part.as_micros()).unwrap_or(i64::MAX).max(1)
+}
+
+/// Not everyone has both a UniFi firewall and a Pi-hole.
+fn if_stored<T>(found: Result<Vec<T>, SearchError>) -> Result<Vec<T>, SearchError> {
+    match found {
+        Err(error) if error.is_missing_stream() => Ok(Vec::new()),
+        found => found,
     }
 }
 

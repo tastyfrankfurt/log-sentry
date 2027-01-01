@@ -48,7 +48,7 @@ These stages are only described here. There are no folders for them.
 
 ### 3. Verify
 - **Inputs:** the diff.
-- **Process:** run the commands under "Development" in the README. For searches and pipelines, also run the two ignored tests, only against a throwaway OpenObserve. For `context/` or the prompt, run `sentry-cli eval`, which needs the model. For parsers and untrusted input, run the matching fuzz target.
+- **Process:** run the commands under "Development" in the README. For searches and pipelines, also run the two sets of ignored tests, only against a throwaway OpenObserve. For `context/` or the prompt, run `sentry-cli eval`, which needs the model. For parsers and untrusted input, run the matching fuzz target.
 - **Output:** what passed, what failed, and what was not run.
 
 ### 4. Publish

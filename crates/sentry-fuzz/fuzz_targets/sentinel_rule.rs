@@ -19,7 +19,7 @@ const WORDS: &str = "select from where group by order as and or not in is null l
     case when then else end cast try_cast coalesce split_part substr bigint varchar double true \
     false over partition asc desc lead first_value array_agg join left semi anti on one other asked failed union all unnest strpos array_length re_match distinct count sum min inner lower \
     max avg now to_unixtime _timestamp log_type message src_ip dst_ip dst_port action device target detail \
-    matches seen last_seen first_seen client domain qtype rcode rtrim log_type rule_id rule_title rule_level rule_author rule_about \
+    matches seen began last_seen first_seen client domain qtype rcode rtrim log_type rule_id rule_title rule_level rule_author rule_about \
     rule_url source_stream e";
 
 /// Pieces of a query. Random text would hardly ever be one.

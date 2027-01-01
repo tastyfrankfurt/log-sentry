@@ -1010,6 +1010,8 @@ async fn a_rule_for_regular_connections_also_counts_per_day() {
         assert!(sql.contains("% 86400000000") && !sql.contains("% 3600000000"));
         assert!(sql.contains(r#"PARTITION BY "SrcIpAddr", "DstIpAddr", "DstPortNumber""#));
         assert!(sql.contains("Changed by log-sentry"));
+        // The review needs the whole day, and not only its start.
+        assert!(sql.contains("max(seen) + 86400000000 AS last_seen, min(seen) AS first_seen"));
     }
     // Each version can be turned off alone.
     setup.updater.disable(&daily_id).await.unwrap();

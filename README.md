@@ -8,7 +8,7 @@
 
 Keeps a local security model loaded in memory and uses it to triage suspicious events from home network logs. No log data leaves your network.
 
-**Status:** all three phases are built: log-sentry keeps the model loaded, finds suspicious activity in OpenObserve, and has the model triage it.
+**What it does:** log-sentry keeps the model loaded, runs public detection rules and block lists on your logs in OpenObserve, and has the model triage what they find. It can also send alerts, and block known bad addresses on a UniFi firewall if you turn that on. The [wiki](wiki/README.md) shows with diagrams how the data moves.
 
 ## Model server
 
@@ -44,7 +44,7 @@ Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set
 |---|---|
 | `ips_alert` | UniFi IPS alerts, with the names the device looked up in Pi-hole from 10 minutes before to 10 minutes after. It runs 10 minutes behind, so the later queries exist. |
 | `failed_lookups` | Devices with more than 200 lookups of names that don't exist in 15 minutes, which is the limit in Microsoft Sentinel's rule for the same. Malware does this if it makes up names until it finds its owner's server. Only lookups through Pi-hole count. |
-| `sigma_match` | Matches of the [Sigma rules](#sigma-rules) that OpenObserve runs. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. |
+| `sigma_match` | Matches of the [rules](#sigma-rules) from Sigma and Microsoft, and of the [lists](#lists-of-known-bad-addresses-and-domains) of known bad addresses and domains. It reads them once an hour and adds what the device looked up and connected to, what the firewall blocked, its IPS alerts, and which devices contacted the same target in the last 7 days. [Slow activity](#review-of-the-matches) is compared with the last 10 days. |
 | `pihole_bypass` | Devices that don't use Pi-hole: they send DNS to the internet on port 53 or 853, or [ask Unbound directly](#devices-that-ask-unbound-directly). For the internet, it only sees traffic that a UniFi firewall rule logs. |
 
 For an attack from the internet, the review adds what the firewall blocked and allowed from the attacker's address, and the IPS alerts that name it.
@@ -97,7 +97,7 @@ docker compose --profile rules run --rm --build rules rules update --dry-run
 docker compose --profile rules up -d rules
 ```
 
-Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com`, `www.spamhaus.org`, `feeds.dshield.org`, `cinsscore.com` and `rules.emergingthreats.net`. It sends no log data there.
+Use an OpenObserve user made for this. The open source OpenObserve has no roles, so that user is a full administrator, but you can remove it without affecting the part that reads logs. This service needs internet access to `codeload.github.com`, `api.github.com`, `raw.githubusercontent.com`, `www.spamhaus.org`, `feeds.dshield.org`, `cinsscore.com` and `rules.emergingthreats.net`, and to the servers of [your own lists](#your-own-lists). It sends no log data there.
 
 - **Which rules:** those for DNS queries and firewalls of medium level and above that only use fields these streams have. Sigma's threat hunting rules are left out, because Sigma advises against alerting on them.
 - **Scans and floods:** a few older Sigma rules count matches, such as one device that was blocked on more than 10 ports in 24 hours, or that made more than 1000 DNS requests in a minute. Sigma no longer maintains these. OpenObserve would run a rule that counts over a day only at midnight, so the `rules` service runs those itself every 15 minutes.
@@ -270,6 +270,7 @@ The test exits with 0 only if every rule that it tested reacted. For a rule that
 
 - **One case** covers one rule, one device and one domain or address. It is not reported again for 24 hours.
 - **The most serious rules go first.** One review handles at most 30 cases, and the rest wait for the next one.
+- **Slow activity:** if what a rule matched took 2 hours or more, the model gets logs from that whole time, and not only from 10 minutes around it. It also gets a count of the device's lookups and connections for the last 10 days, and the domains with the most names. That shows whether the device always does this. Like the other lookups here, these are only the ones through Pi-hole.
 - **More logs:** if the model answers `insufficient_evidence`, log-sentry searches 2 hours on either side instead of 10 minutes and asks once more. The model cannot choose what is searched.
 - **Benign matches stay on record** in `sigma_alerts` and `llm_triage`.
 
@@ -450,7 +451,7 @@ The `context` folder holds rules and facts about your network. The model gets on
 | `context/*.md` | Every case |
 | `context/ips_alert/*.md` | Alerts from the intrusion detection system |
 | `context/failed_lookups/*.md` | Devices with many failed lookups. There are no rules for these yet |
-| `context/sigma_match/*.md` | Matches of Sigma rules |
+| `context/sigma_match/*.md` | Matches of rules and lists |
 | `context/pihole_bypass/*.md` | Devices that bypass the DNS filter |
 | `context/devices/192.168.1.5.md` | Cases about the device with that address |
 
@@ -545,7 +546,7 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli control resume` | Lets `control run` block again after `control remove`. |
 | `sentry-cli replay` | Tests the installed rules with real traffic. See [Test the rules](#test-the-rules). |
 | `sentry-cli test-alert` | Sends a test alert to every alert output that is on. Exits with 0 only if they all worked. |
-| `sentry-cli eval` | Tests the model on 22 labelled cases and reports false positives and misses. |
+| `sentry-cli eval` | Tests the model on 26 labelled cases and reports false positives and misses. |
 
 The first digest seen for a model is saved. If it changes later, both commands warn until you accept the new one.
 
@@ -574,6 +575,8 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses` |
 | `LOG_SENTRY_OWN_LISTS` | none. A YAML file with [your own lists](#your-own-lists) |
 | `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
+| `LOG_SENTRY_REPLAY_NETWORK`, `LOG_SENTRY_REPLAY_ADDRESS` | `lan` and none. Only for Compose: the Docker network and the address of the `replay` container |
+| `LOG_SENTRY_REPLAY_OPENOBSERVE_URL` | `http://host.docker.internal:5080`. Only for Compose: how the `replay` container reaches OpenObserve |
 | `LOG_SENTRY_REPLAY_BLOCKED_ADDRESS` | none |
 | `LOG_SENTRY_REPLAY_OUTSIDE_DNS` | `false` |
 | `LOG_SENTRY_REASONING` | `false` |
@@ -609,7 +612,7 @@ Outside tests, CI rejects `#[allow(...)]` and `#[expect(...)]`, so fix the findi
 
 The Docker image and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
 
-Two tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a new, throwaway instance. Some logs are 11 days old, so start it with `ZO_INGEST_ALLOWED_UPTO=480`. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
+Two sets of tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a new, throwaway instance. Some logs are 11 days old, so start it with `ZO_INGEST_ALLOWED_UPTO=480`. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
 
 ```sh
 cargo test -p sentry-detect --test detectors -- --ignored

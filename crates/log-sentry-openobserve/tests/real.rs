@@ -8,9 +8,9 @@ use std::{
 };
 
 use log_sentry_detection::{
-    Archive, Blocked, CheckLogs, DetectionModule, Direction, Domain, ModuleError, Origin,
-    ReplayLogs, ReviewLogs, Rule, RuleFile, RuleStatus, Target, TestRecord, TestResult, Traffic,
-    convert, convert_sentinel,
+    Archive, Blocked, CheckLogs, ConnectionCount, DetectionModule, Direction, Domain, LookupCount,
+    LookupName, ModuleError, Origin, ReplayLogs, ReviewLogs, Rule, RuleFile, RuleStatus, Target,
+    TestRecord, TestResult, Traffic, convert, convert_sentinel,
 };
 use log_sentry_openobserve::{
     Credentials, OpenObserve, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
@@ -295,7 +295,7 @@ async fn the_review_reads_a_real_openobserve() {
     let found = json!({ "_timestamp": time, "rule_id": "review", "device": null,
         "target": ATTACKER, "detail": "d", "rule_title": "t", "rule_level": "high",
         "rule_author": "a", "rule_about": "b", "rule_url": "u", "source_stream": "unifi",
-        "matches": 2, "last_seen": time });
+        "matches": 2, "first_seen": time - MINUTE, "last_seen": time });
     // A column only exists once a row has had a value in it.
     let mut other = found.clone();
     other["rule_id"] = "other".into();
@@ -315,6 +315,7 @@ async fn the_review_reads_a_real_openobserve() {
     let found = matches.iter().find(|row| row.rule_id == "review").unwrap();
     assert_eq!((&found.device, found.matches), (&None, 2));
     assert_eq!(found.target.as_deref(), Some(ATTACKER));
+    assert_eq!(found.first_seen, Some(time - MINUTE));
     let tests = logs.rule_tests(range, 10).await.unwrap();
     assert!(
         tests
@@ -347,6 +348,99 @@ async fn the_review_reads_a_real_openobserve() {
         .await
         .unwrap();
     assert_eq!(lookups[0].domain, "review.example");
+}
+
+/// The summary for activity that took a day, next to the days before it.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn the_history_of_a_device_is_counted_per_day() {
+    const DAY: i64 = 24 * HOUR;
+    const HOME: &str = "192.168.9.2";
+    const TARGET: &str = "198.51.100.90";
+    let logs = OpenObserveClient::new(&config(), OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time = i64::try_from(now.as_micros()).unwrap() - 5 * MINUTE;
+
+    let lookup = |client: &str, domain: &str, time: i64| {
+        json!({ "_timestamp": time, "action": "query", "client": client,
+            "domain": domain, "qtype": "A" })
+    };
+    let missing = |domain: &str, time: i64| {
+        json!({ "_timestamp": time, "action": "nxdomain", "domain": domain,
+            "reply": "NXDOMAIN" })
+    };
+    let lookups = [
+        lookup(HOME, "a.history.example", time),
+        lookup(HOME, "a.history.example", time - 23 * HOUR),
+        missing("a.history.example", time - 23 * HOUR),
+        lookup(HOME, "b.history.example", time - HOUR),
+        // The day before, when the name existed.
+        lookup(HOME, "a.history.example", time - 25 * HOUR),
+        lookup(HOME, "c.history.example", time - 10 * DAY + HOUR),
+        // Another device, and a time that is too long ago.
+        lookup("192.168.9.3", "b.history.example", time),
+        lookup(HOME, "c.history.example", time - 10 * DAY - HOUR),
+    ];
+    logs.write("pihole", &lookups).await.unwrap();
+    let connection = |dst: &str, name: &str, time: i64| {
+        json!({ "_timestamp": time, "log_type": "firewall", "src_ip": HOME, "dst_ip": dst,
+            "dst_port": 443, "message": format!("[LAN_WAN-{name}-10000] PROTO=TCP") })
+    };
+    let connections = [
+        connection(TARGET, "A", time),
+        connection(TARGET, "A", time - 1),
+        connection(TARGET, "D", time - 2 * HOUR),
+        connection("198.51.100.91", "A", time - HOUR),
+        connection("198.51.100.91", "A", time - 2 * DAY - HOUR),
+    ];
+    logs.write("unifi", &connections).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let home = HOME.parse().unwrap();
+    let range = TimeRange {
+        start: time + 1 - 10 * DAY,
+        end: time + 1,
+    };
+    let day = Duration::from_secs(86_400);
+    let count = |part, lookups, names, missing| LookupCount {
+        part,
+        lookups,
+        names,
+        missing,
+    };
+    assert_eq!(
+        logs.lookup_history(home, range, day).await.unwrap(),
+        [count(0, 3, 2, 1), count(1, 1, 1, 0), count(9, 1, 1, 0)]
+    );
+    let names = logs.lookup_names(home, range, 2).await.unwrap();
+    let name = |domain: &str, times, missing| LookupName {
+        domain: domain.into(),
+        times,
+        missing,
+    };
+    assert_eq!(
+        names,
+        [
+            name("a.history.example", 3, true),
+            name("b.history.example", 1, false)
+        ]
+    );
+    let count = |part, allowed, blocked, to_target, target_hours| ConnectionCount {
+        part,
+        allowed,
+        blocked,
+        to_target,
+        target_hours,
+    };
+    let target = TARGET.parse().ok();
+    assert_eq!(
+        logs.connection_history(home, target, range, day)
+            .await
+            .unwrap(),
+        [count(0, 3, 1, 3, 2), count(2, 1, 0, 0, 0)]
+    );
+    let all = logs.connection_history(home, None, range, day).await;
+    assert_eq!(all.unwrap()[0], count(0, 3, 1, 0, 0));
 }
 
 /// Runs every search of a test of the rules, and records one.
@@ -841,8 +935,10 @@ async fn microsofts_rules_compare_with_earlier_days() {
         }
     };
     let today = now - 2 * HOUR;
+    let began = now - 20 * HOUR;
     for client in [NEW, REGULAR, FEW_BEFORE] {
         fail(client, today, 5, "n");
+        fail(client, began, 1, "n");
     }
     fail(OTHER_NAMES, today, 5, "a/");
     // In the middle of a day, so that all are in the same one.
@@ -860,14 +956,16 @@ async fn microsofts_rules_compare_with_earlier_days() {
         | where ipv4_is_match('127.0.0.1', SrcIpAddr) == False\n\
         | where DnsQuery !contains '/' and DnsQuery contains 'made-UP'\n};\n\
         failed(from=ago(1d), to=now())\n\
-        | summarize EndTimeUtc=max(TimeGenerated), Names=dcount(DnsQuery) by SrcIpAddr\n\
+        | summarize StartTimeUtc=min(TimeGenerated), EndTimeUtc=max(TimeGenerated), \
+        Names=dcount(DnsQuery) by SrcIpAddr\n\
         | where Names > limit\n\
         | join kind=leftanti (failed(from=ago(10d), to=ago(1d))\n\
         | summarize Names=dcount(DnsQuery) by SrcIpAddr, bin(TimeGenerated, 1d)\n\
         | where Names > limit) on SrcIpAddr\n\
         | join kind=inner (failed(from=ago(10d), to=now())\n\
         | summarize by DnsQuery, SrcIpAddr) on SrcIpAddr\n\
-        | summarize EndTimeUtc=max(EndTimeUtc), List=make_list(DnsQuery, 100) by SrcIpAddr, Names";
+        | summarize StartTimeUtc=min(StartTimeUtc), EndTimeUtc=max(EndTimeUtc), \
+        List=make_list(DnsQuery, 100) by SrcIpAddr, Names";
     let file = RuleFile {
         path: "Analytic Rules/40.yaml".into(),
         text: json!({
@@ -885,7 +983,10 @@ async fn microsofts_rules_compare_with_earlier_days() {
 
     let mut found = Vec::new();
     for row in module.search(rule, rule.range(now), 100).await.unwrap() {
-        assert_eq!(row["last_seen"], today);
+        assert_eq!(
+            (&row["first_seen"], &row["last_seen"]),
+            (&json!(began), &json!(today))
+        );
         assert!(row["detail"].as_str().unwrap().contains("Names=5"));
         found.push(row["device"].as_str().unwrap().to_owned());
     }

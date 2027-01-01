@@ -64,13 +64,16 @@ flowchart TB
     subgraph sigma["sigma_match"]
         s1["Matches in sigma_alerts"] --> s2["Leave out matches<br/>that a replay caused"]
         s2 --> s3["Group by rule, device<br/>and target"]
-        s3 --> s4["Add related logs"]
+        s3 --> s4{"Did it take<br/>2 hours or more?"}
+        s4 -->|no| s5["Add related logs,<br/>10 minutes either side"]
+        s4 -->|yes| s6["Add related logs of the whole time,<br/>and a count for each of 10 days"]
     end
     i3 --> case["Case<br/>at most 50 log lines go to the model"]
     b3 --> case
     b6 --> case
     f3 --> case
-    s4 --> case
+    s5 --> case
+    s6 --> case
 ```
 
 | Detector | How far behind it runs | Reason |
@@ -84,6 +87,8 @@ For a rule match, the related logs are:
 - which devices contacted the same target in the last 7 days
 - IPS alerts, blocked connections and allowed connections of the device
 - what the device looked up in DNS
+
+The last two cover 10 minutes before and after the match. If the activity took 2 hours or more, such as a slow scan, they cover all of it. Then there is also a line for each of the last 10 days with the number of lookups and connections, and the lookups are counted for each domain. The lookups are only those through Pi-hole.
 
 An attack from the internet has no home device, so the attacker's address is used for the firewall logs and IPS alerts.
 

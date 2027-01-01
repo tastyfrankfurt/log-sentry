@@ -58,7 +58,7 @@ flowchart LR
     back -->|no| pipe["Scheduled pipeline<br/>OpenObserve runs it"]
     kind -->|yes| service["The rules service<br/>runs it every 15 minutes"]
     back -->|yes| daily["The rules service<br/>runs it once a day"]
-    logs[("unifi, pihole")] --> pipe
+    logs[("unifi, pihole,<br/>unbound")] --> pipe
     logs --> service
     logs --> daily
     pipe -->|"at most 100 rows a run"| sigma[("sigma_alerts")]
@@ -67,6 +67,8 @@ flowchart LR
 ```
 
 OpenObserve covers each period once, so a rule that counts over a day would only run at midnight. The `rules` service runs those itself, over a window that moves. If the service stops, the pipelines carry on but these rules do not run.
+
+One rule does run only at midnight UTC, as a pipeline: the version of Microsoft's beaconing rule that is counted per day. It finds connections that are too far apart for the hourly version.
 
 Two of Microsoft's DNS rules compare the last day with the nine days before. A pipeline cannot do that, because it only gets the logs since its last run. So the `rules` service searches all ten days itself, once a day. If fewer than three of the earlier days have lookups, everything would look new. The rule then waits, and the service looks again an hour later.
 
@@ -78,7 +80,7 @@ The pipelines have names that start with `log_sentry_sigma_`. log-sentry changes
 flowchart TD
     pub["Spamhaus, DShield, CINS,<br/>Emerging Threats, FireHOL, HaGeZi,<br/>and your own lists"] -->|once a day| files["Lists on disk<br/>home addresses left out"]
     unifi[("unifi")] -->|"connections of<br/>the last hour"| addr{"Address on a list?"}
-    pihole[("pihole")] -->|"lookups of<br/>the last hour"| name{"Domain on a list?"}
+    pihole[("pihole, unbound")] -->|"lookups of<br/>the last hour"| name{"Domain on a list?"}
     files --> addr
     files --> name
     addr -->|"a device contacted it"| match["Match"]

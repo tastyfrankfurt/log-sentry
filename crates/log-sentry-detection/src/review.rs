@@ -1,6 +1,6 @@
 //! What the review of the matches needs to know from a log store.
 
-use std::{fmt::Debug, net::IpAddr};
+use std::{fmt::Debug, net::IpAddr, time::Duration};
 
 use sentry_core::TimeRange;
 use serde::Deserialize;
@@ -63,6 +63,35 @@ pub trait ReviewLogs: Debug + Send + Sync {
         window: i64,
         limit: usize,
     ) -> ModuleFuture<'_, Vec<NearLookup>>;
+
+    /// How much a device looked up in each `part` of `range`, counted back from
+    /// the end. A part without lookups is left out.
+    fn lookup_history(
+        &self,
+        device: IpAddr,
+        range: TimeRange,
+        part: Duration,
+    ) -> ModuleFuture<'_, Vec<LookupCount>>;
+
+    /// The names that a device looked up in `range`, those that do not exist
+    /// first, and then the most frequent ones.
+    fn lookup_names(
+        &self,
+        device: IpAddr,
+        range: TimeRange,
+        limit: usize,
+    ) -> ModuleFuture<'_, Vec<LookupName>>;
+
+    /// The connections from an address in each `part` of `range`, counted back
+    /// from the end, and how many of them went to `target`. A part without
+    /// connections is left out.
+    fn connection_history(
+        &self,
+        source: IpAddr,
+        target: Option<IpAddr>,
+        range: TimeRange,
+        part: Duration,
+    ) -> ModuleFuture<'_, Vec<ConnectionCount>>;
 }
 
 /// What a device contacted. A name from a log has to be parsed into this before
@@ -123,6 +152,9 @@ pub struct RuleMatch {
     pub url: String,
     pub source_stream: String,
     pub matches: u64,
+    /// When the activity began, if the rule says so.
+    #[serde(default)]
+    pub first_seen: Option<i64>,
     pub last_seen: i64,
 }
 
@@ -167,6 +199,39 @@ pub struct NearLookup {
     pub queries: u64,
     /// As it is in the log.
     pub first_seen: String,
+}
+
+/// The lookups of a device in one part of the time.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LookupCount {
+    /// 0 is the last part, and 1 the one before it.
+    pub part: u32,
+    pub lookups: u64,
+    /// How many different names these were.
+    pub names: u64,
+    /// How many of the names do not exist.
+    pub missing: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LookupName {
+    pub domain: String,
+    pub times: u64,
+    /// Whether the name does not exist.
+    pub missing: bool,
+}
+
+/// The connections from an address in one part of the time.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ConnectionCount {
+    /// 0 is the last part, and 1 the one before it.
+    pub part: u32,
+    pub allowed: u64,
+    pub blocked: u64,
+    /// How many went to the target, whether they were allowed or not.
+    pub to_target: u64,
+    /// In how many different hours that was.
+    pub target_hours: u64,
 }
 
 #[cfg(test)]

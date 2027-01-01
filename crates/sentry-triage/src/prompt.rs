@@ -112,7 +112,10 @@ fn about(detector: &str) -> &'static str {
              devices contacted the same target in the last 7 days. If the device is unknown and \
              the target is an address on the internet, the target is the attacker. The \
              \"blocked\" lines are what the firewall stopped, and the \"firewall\" lines are \
-             connections that it allowed."
+             connections that it allowed. A line that starts with \"slow activity\" means that it \
+             took hours. Then the other lines cover that whole time. The \"last 24 h\" and \
+             \"days earlier\" lines count what the same device did on each day, and days without \
+             logs are missing. The \"dns\" lines count the names it looked up under each domain."
         }
         _ => "A detector found unusual activity.",
     }
