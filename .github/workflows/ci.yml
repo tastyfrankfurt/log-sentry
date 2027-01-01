@@ -75,7 +75,41 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --tag log-sentry:ci .
+      - run: docker build --target debug --tag log-sentry:ci-debug .
       - run: docker run --rm --read-only log-sentry:ci --version
+      - run: docker run --rm --read-only log-sentry:ci-debug --version
+      - name: Check that only the debug image has a shell
+        run: |
+          docker run --rm --entrypoint sh log-sentry:ci-debug -c \
+            'for tool in dig curl jq openssl; do command -v "$tool" || exit 1; done'
+          if docker run --rm --entrypoint sh log-sentry:ci -c true; then
+            echo "::error::The normal image has a shell."
+            exit 1
+          fi
+      # The base image brings the certificates. A new one can drop some that a
+      # download needs, so look at each server with the normal image's file.
+      - name: Check the certificates
+        run: |
+          docker cp "$(docker create log-sentry:ci):/etc/ssl/certs/ca-certificates.crt" ca.crt
+          found=0
+          for host in api.github.com codeload.github.com github.com raw.githubusercontent.com \
+            cinsscore.com feeds.dshield.org iplists.firehol.org rules.emergingthreats.net \
+            www.dshield.org www.spamhaus.org; do
+            code=0
+            docker run --rm --volume "$PWD/ca.crt:/ca.crt:ro" --entrypoint curl log-sentry:ci-debug \
+              --silent --output /dev/null --max-time 20 --cacert /ca.crt "https://$host/" || code=$?
+            echo "$host: curl exit code $code"
+            # 60 is a certificate that is not trusted. A server that is down is
+            # not a fault of the image.
+            if [ "$code" = 60 ]; then found=1; fi
+          done
+          exit "$found"
+      # GitHub is no model server, so "404" means that the connection worked.
+      - name: Connect with HTTPS from the normal image
+        run: |
+          docker run --rm --read-only --env LOG_SENTRY_SERVER_URL=https://raw.githubusercontent.com \
+            log-sentry:ci health 2>&1 | tee health.log || true
+          grep -q "404 Not Found" health.log
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-audit
@@ -124,11 +158,14 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}:v$VERSION"
-          docker build --tag "$image" \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$VERSION" \
-            --label "org.opencontainers.image.licenses=MIT" .
+          labels=(
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            --label "org.opencontainers.image.revision=$GITHUB_SHA"
+            --label "org.opencontainers.image.version=$VERSION"
+            --label "org.opencontainers.image.licenses=MIT"
+          )
+          docker build --tag "$image" "${labels[@]}" .
+          docker build --target debug --tag "$image-debug" "${labels[@]}" .
           mkdir dist
           container=$(docker create "$image")
           docker cp "$container:/sentry-cli" dist/sentry-cli
@@ -143,7 +180,9 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE"
+          docker push "$IMAGE-debug"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          debug_digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE-debug")
           written=".github/release-notes/$TAG.md"
           generate=()
           if [ -f "$written" ]; then
@@ -152,5 +191,7 @@ jobs:
             generate=(--generate-notes)
           fi
           printf '\n### Docker image\n\n```\n%s@%s\n```\n' "$IMAGE" "${digest#*@}" >> notes.md
+          printf '\nWith a shell and tools, only for finding problems:\n\n```\n%s@%s\n```\n' \
+            "$IMAGE-debug" "${debug_digest#*@}" >> notes.md
           gh release create "$TAG" "log-sentry-$TAG-linux-x86_64.tar.gz" \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md "${generate[@]}"
