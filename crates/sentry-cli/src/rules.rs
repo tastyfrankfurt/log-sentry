@@ -1,7 +1,7 @@
 use std::{
     io::Write,
     net::IpAddr,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use clap::{Args, Subcommand};
 use indicatif::MultiProgress;
 use log_sentry_detection::{
     DEFAULT_SOURCE, DetectionModule, INTERVAL_MINUTES, KnownBad, List, Report, Rule, Sentinel,
-    Sources, Updater, UpdaterOptions, known_lists,
+    Sources, Updater, UpdaterOptions, add_own_lists, known_lists, read_own_lists,
 };
 use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
 use log_sentry_openobserve::{Credentials, OpenObserveConfig};
@@ -72,6 +72,10 @@ pub struct RulesArgs {
         default_value = "dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses"
     )]
     lists: String,
+    /// YAML file with more lists to compare the logs with, such as
+    /// lists.local.yaml. Empty for none
+    #[arg(long, env = "LOG_SENTRY_OWN_LISTS")]
+    own_lists: Option<PathBuf>,
     /// Resolvers that may ask Unbound, such as Pi-hole, separated by commas.
     /// If there are logs of Unbound, the rules and lists also look at what other
     /// devices asked it. Empty to leave that out
@@ -146,7 +150,11 @@ pub async fn run(
         updater = updater.with_progress(Arc::<UpdateProgress>::clone(progress));
     }
 
-    let lists = chosen_lists(args.spamhaus, &args.lists)?;
+    let mut lists = chosen_lists(args.spamhaus, &args.lists)?;
+    // Compose sets a variable to nothing if it has no value.
+    if let Some(path) = args.own_lists.filter(|path| !path.as_os_str().is_empty()) {
+        add_own_lists(&mut lists, read_own_lists(&path)?);
+    }
     let known_bad = KnownBad::new(lists, module, state_dir);
 
     match args.command {
@@ -302,7 +310,7 @@ fn chosen_lists(spamhaus: bool, names: &str) -> anyhow::Result<Vec<List>> {
             "there is no list called {name}, the names are: {}",
             lists
                 .iter()
-                .map(|list| list.id)
+                .map(|list| list.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -312,7 +320,7 @@ fn chosen_lists(spamhaus: bool, names: &str) -> anyhow::Result<Vec<List>> {
     if spamhaus {
         names.push(SPAMHAUS);
     }
-    lists.retain(|list| names.contains(&list.id));
+    lists.retain(|list| names.contains(&list.id.as_str()));
     Ok(lists)
 }
 
@@ -347,8 +355,8 @@ fn list(updater: &Updater, known_bad: &KnownBad, now: i64) -> anyhow::Result<Str
     );
     let mut lists = known_bad.state()?.lists;
     for list in known_bad.lists() {
-        let state = lists.remove(list.id).unwrap_or_default();
-        lines.push(match state.downloaded_at {
+        let state = lists.remove(&list.id).unwrap_or_default();
+        let mut line = match state.downloaded_at {
             None => format!("{}: not downloaded yet", list.title),
             Some(time) => format!(
                 "{}: {} entries, {} hours old, matches: {} allowed, {} blocked ({})",
@@ -359,7 +367,11 @@ fn list(updater: &Updater, known_bad: &KnownBad, now: i64) -> anyhow::Result<Str
                 state.blocked,
                 list.author
             ),
-        });
+        };
+        if let Some(problem) = state.problem {
+            line.push_str(&format!("\n  last try: {problem}"));
+        }
+        lines.push(line);
     }
     Ok(lines.join("\n"))
 }
@@ -446,7 +458,7 @@ mod tests {
     fn chooses_the_lists_by_name() {
         let ids = |spamhaus, names| -> Vec<_> {
             let lists = chosen_lists(spamhaus, names).unwrap();
-            lists.iter().map(|list| list.id).collect()
+            lists.into_iter().map(|list| list.id).collect()
         };
         assert_eq!(
             ids(true, "hagezi, dshield"),

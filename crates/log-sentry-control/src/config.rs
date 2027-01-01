@@ -183,12 +183,12 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         let known = known_lists();
         for id in &self.lists {
-            match known.iter().find(|list| list.id == id) {
+            match known.iter().find(|list| list.id == *id) {
                 None => {
                     let ids: Vec<&str> = known
                         .iter()
                         .filter(|list| list.format != Format::Domains)
-                        .map(|list| list.id)
+                        .map(|list| list.id.as_str())
                         .collect();
                     let ids = ids.join(", ");
                     return Err(format!(

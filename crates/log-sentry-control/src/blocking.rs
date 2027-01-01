@@ -42,7 +42,7 @@ pub enum BlockingError {
         "the list {id} is not in {dir}. Turn it on for the rules service and wait for its \
          download. Nothing was changed"
     )]
-    MissingList { id: &'static str, dir: PathBuf },
+    MissingList { id: String, dir: PathBuf },
     #[error("no list can be used, so nothing was changed: {0}")]
     NoLists(String),
 }
@@ -205,9 +205,9 @@ impl Blocking {
         config: &Config,
         now: i64,
         warnings: &mut Vec<String>,
-    ) -> Result<Vec<(&'static str, Vec<Network>)>, BlockingError> {
+    ) -> Result<Vec<(String, Vec<Network>)>, BlockingError> {
         let mut loaded = Vec::new();
-        let chosen = |list: &List| config.lists.contains(list.id);
+        let chosen = |list: &List| config.lists.contains(&list.id);
         for list in known_lists().into_iter().filter(chosen) {
             let stored = StoredList::read(&list, &self.lists_dir)?;
             let Some(time) = stored.downloaded_at.filter(|_| !stored.networks.is_empty()) else {
@@ -257,7 +257,7 @@ fn used(
 /// Leaves out whole lists if they do not all fit. The first ones are the most
 /// reliable, so those stay.
 fn choose(
-    lists: Vec<(&'static str, Vec<Network>)>,
+    lists: Vec<(String, Vec<Network>)>,
     max: usize,
     warnings: &mut Vec<String>,
     build: impl Fn(&[Network]) -> (Wanted, BTreeMap<String, BTreeSet<String>>),
@@ -312,7 +312,11 @@ mod tests {
             };
             (wanted, BTreeMap::new())
         };
-        let lists = vec![("a", many(0, 5)), ("b", many(20, 20)), ("c", many(100, 5))];
+        let lists = vec![
+            ("a".into(), many(0, 5)),
+            ("b".into(), many(20, 20)),
+            ("c".into(), many(100, 5)),
+        ];
         let mut warnings = Vec::new();
         let (wanted, basis) = choose(lists, 10, &mut warnings, build).unwrap();
         assert_eq!(basis.lists, ["a", "c"]);
@@ -320,7 +324,7 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("the list b"), "{warnings:?}");
 
-        let none = choose(vec![("b", many(20, 20))], 10, &mut Vec::new(), build);
+        let none = choose(vec![("b".into(), many(20, 20))], 10, &mut Vec::new(), build);
         assert!(matches!(none, Err(BlockingError::NoLists(_))));
     }
 }

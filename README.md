@@ -174,9 +174,61 @@ The `rules` service downloads these lists once a day and compares them with your
 
 `rules list` shows the size and age of each list, and how many matches it had. That tells you what blocking with a list would do. If a download fails, or has an unexpected form, the last list stays in use and the next try is an hour later.
 
-To choose the lists, set `LOG_SENTRY_LISTS` to their names with commas in between, or leave it empty for none. Spamhaus has its own setting, `LOG_SENTRY_SPAMHAUS_DROP=false`.
+To choose the lists, set `LOG_SENTRY_LISTS` to their names with commas in between, or leave it empty for none. Spamhaus has its own setting, `LOG_SENTRY_SPAMHAUS_DROP=false`. You can also add [your own lists](#your-own-lists).
 
 The lists belong to their publishers and have their own terms. DShield's file has a licence for non-commercial use.
+
+### Your own lists
+
+You can add any public block list with a YAML file. Copy `lists.example.yaml` to `lists.local.yaml`, which Git ignores, and fill it in:
+
+```yaml
+lists:
+  - name: fake-shops
+    url: https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/fake-onlydomains.txt
+    format: domains
+    category: scams
+    level: medium
+```
+
+| Setting | Meaning |
+|---|---|
+| `name` | Lower case letters, digits and hyphens. Matches have the `rule_id` `own_` and this name, with `_` for each hyphen. |
+| `url` | Where the list is. It has to start with `https://`. Only an address in your own network, such as `http://192.168.1.5/list.txt`, can use `http`. |
+| `format` | `addresses`, `domains` or `hosts`, see below |
+| `category` | Your own word for what is on the list. It is in the title of each match, and the model sees it too. |
+| `level` | `low`, `medium`, `high` or `critical` |
+
+| Format | What is on each line | What matches |
+|---|---|---|
+| `addresses` | An address, or a network such as `203.0.113.0/24` | Connections in the firewall logs |
+| `domains` | A domain | Lookups of it and of every name under it |
+| `hosts` | A line of a hosts file, such as `0.0.0.0 ads.example.net`, or only the name | Lookups of exactly that name |
+
+Set `LOG_SENTRY_OWN_LISTS=./lists.local.yaml` in `.env` and start the `rules` service again. If you have a compose file of your own, mount the file there and give its path in the container:
+
+```yaml
+    environment:
+      LOG_SENTRY_OWN_LISTS: /lists.yaml
+    volumes:
+      - ./lists.local.yaml:/lists.yaml:ro
+```
+
+The file is read when the service starts, so restart it after a change. A mistake in the file stops the service, and its log says what is wrong. A few minutes later, `rules list` shows how many entries each list has, or why it could not be downloaded.
+
+To see which devices matched which lists, search `sigma_alerts` in OpenObserve:
+
+```sql
+SELECT device, lists, rule_level, count(*) AS times FROM "sigma_alerts"
+WHERE lists <> '' GROUP BY device, lists, rule_level ORDER BY times DESC
+```
+
+- **Choose lists where a match is worth an alert.** Every match goes to the hourly review. A list of adverts matches all day, and only 100 matches are stored for each search, so it can push out others with the same or a lower level. Such lists belong in Pi-hole.
+- **Several lists:** there is still one match for each connection or lookup. It has the name and level of the list with the higher level, if one of them is yours, and `lists` names all of them.
+- **Redirects are not followed.** Use the address that the list is really at. If it moved, `rules list` shows a status such as `302 Found`.
+- **Lists for ad blockers**, with lines such as `||example.net^`, can't be read. Most publishers also have a list of domains or a hosts file.
+- **Limits:** 50 lists, each with at most 1,000,000 entries and 32 MB.
+- **Firewall control does not use them.** It only blocks with the lists in the table above.
 
 ### Test the rules
 
@@ -520,6 +572,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
 | `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses` |
+| `LOG_SENTRY_OWN_LISTS` | none. A YAML file with [your own lists](#your-own-lists) |
 | `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
 | `LOG_SENTRY_REPLAY_BLOCKED_ADDRESS` | none |
 | `LOG_SENTRY_REPLAY_OUTSIDE_DNS` | `false` |

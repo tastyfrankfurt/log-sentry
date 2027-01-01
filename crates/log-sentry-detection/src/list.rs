@@ -31,20 +31,23 @@ pub enum Format {
     Dshield,
     /// One domain on each line, which stands for its subdomains too.
     Domains,
+    /// The form of a hosts file: an address that leads nowhere, then names. They
+    /// don't stand for their subdomains. The address can be left out.
+    Hosts,
 }
 
 /// A list that someone publishes.
 #[derive(Debug, Clone)]
 pub struct List {
     /// The name in the settings.
-    pub id: &'static str,
+    pub id: String,
     /// Marks its matches in OpenObserve.
-    pub rule_id: &'static str,
-    pub title: &'static str,
+    pub rule_id: String,
+    pub title: String,
     /// The publisher. Some licences require that it is named.
-    pub author: &'static str,
-    pub about: &'static str,
-    pub home_page: &'static str,
+    pub author: String,
+    pub about: String,
+    pub home_page: String,
     pub files: Vec<String>,
     pub format: Format,
     /// For a connection that the firewall allowed, or a name lookup.
@@ -57,13 +60,21 @@ pub struct List {
 /// Every list that log-sentry knows. If an address is on more than one, the
 /// match is named after the first, so the most reliable and specific come first.
 pub fn known_lists() -> Vec<List> {
-    let list = |id, rule_id, title, author, level, format, home_page, about, files: &[&str]| List {
-        id,
-        rule_id,
-        title,
-        author,
-        about,
-        home_page,
+    let list = |id: &str,
+                rule_id: &str,
+                title: &str,
+                author: &str,
+                level,
+                format,
+                home_page: &str,
+                about: &str,
+                files: &[&str]| List {
+        id: id.into(),
+        rule_id: rule_id.into(),
+        title: title.into(),
+        author: author.into(),
+        about: about.into(),
+        home_page: home_page.into(),
         files: files.iter().map(|&file| file.to_owned()).collect(),
         format,
         level,
@@ -186,7 +197,12 @@ pub fn known_lists() -> Vec<List> {
 
 impl List {
     pub(crate) fn has_names(&self) -> bool {
-        self.format == Format::Domains
+        matches!(self.format, Format::Domains | Format::Hosts)
+    }
+
+    /// What its entries depend on. If this changes, the old ones are of no use.
+    pub(crate) fn source(&self) -> String {
+        format!("{:?} {}", self.format, self.files.join(" "))
     }
 
     /// Reads the files into a form that can be searched. This is what happens to
@@ -212,6 +228,7 @@ impl List {
                     network(&format!("{first}/{bits}"), "")
                 })?,
                 Format::Domains => lines(text, &mut entries, domain)?,
+                Format::Hosts => lines(text, &mut entries, hosts)?,
             }
         }
         if entries.items.is_empty() {
@@ -233,21 +250,30 @@ pub(crate) struct Entries {
 impl Entries {
     fn add(&mut self, line: Line) -> Result<(), ListError> {
         match line {
-            Line::Entry(name, note) => {
-                if self.items.len() >= MAX_ENTRIES {
-                    return Err(ListError("it has too many entries"));
+            Line::Entry(name, note) => self.push(name, note)?,
+            Line::Names(names) => {
+                for name in names {
+                    self.push(name, String::new())?;
                 }
-                self.items.push((name, note));
             }
             Line::Local => self.local += 1,
             Line::Skipped => {}
         }
         Ok(())
     }
+
+    fn push(&mut self, name: String, note: String) -> Result<(), ListError> {
+        if self.items.len() >= MAX_ENTRIES {
+            return Err(ListError("it has too many entries"));
+        }
+        self.items.push((name, note));
+        Ok(())
+    }
 }
 
 enum Line {
     Entry(String, String),
+    Names(Vec<String>),
     Local,
     Skipped,
 }
@@ -259,8 +285,8 @@ fn lines(
 ) -> Result<(), ListError> {
     let (mut all, mut unreadable) = (0_usize, 0_usize);
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.is_empty() {
+        let line = line.split(['#', ';']).next().unwrap_or_default().trim();
+        if line.is_empty() || line.starts_with('!') {
             continue;
         }
         all += 1;
@@ -284,6 +310,38 @@ fn network(text: &str, note: &str) -> Option<Line> {
 }
 
 fn domain(text: &str) -> Option<Line> {
+    Some(Line::Entry(domain_name(text)?, String::new()))
+}
+
+fn hosts(text: &str) -> Option<Line> {
+    let mut words = text.split_whitespace().peekable();
+    // Without the zone in an address such as fe80::1%lo0.
+    let first = words.peek()?.split('%').next()?;
+    if let Ok(address) = first.parse::<IpAddr>() {
+        // Names that lead to a real address are not a block list.
+        if !Network::around(address, if address.is_ipv4() { 32 } else { 128 })?.is_local() {
+            return None;
+        }
+        words.next();
+    }
+    let mut names = Vec::new();
+    for word in words {
+        // Such as localhost, or 0.0.0.0 itself, which some lists start with.
+        if !word.contains('.') && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || word.parse::<IpAddr>().is_ok()
+        {
+            continue;
+        }
+        names.push(domain_name(word)?);
+    }
+    Some(if names.is_empty() {
+        Line::Skipped
+    } else {
+        Line::Names(names)
+    })
+}
+
+fn domain_name(text: &str) -> Option<String> {
     let name = text.trim_end_matches('.').to_ascii_lowercase();
     let valid = (1..=253).contains(&name.len())
         // A whole top level domain would match far too much.
@@ -293,7 +351,7 @@ fn domain(text: &str) -> Option<Line> {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    valid.then(|| Line::Entry(name, String::new()))
+    valid.then_some(name)
 }
 
 /// Everything here has to be right, because Spamhaus only lists whole networks
@@ -338,14 +396,20 @@ pub struct Index(Kind);
 #[derive(Debug)]
 enum Kind {
     Networks(Networks),
-    Names(HashSet<String>),
+    /// With the names under them.
+    Domains(HashSet<String>),
+    /// Only these names.
+    Hosts(HashSet<String>),
 }
 
 impl Index {
     pub(crate) fn new(list: &List, entries: Entries) -> Self {
         if list.has_names() {
             let names = entries.items.into_iter().map(|(name, _)| name).collect();
-            return Self(Kind::Names(names));
+            return Self(match list.format {
+                Format::Hosts => Kind::Hosts(names),
+                _ => Kind::Domains(names),
+            });
         }
         let mut networks = Networks::default();
         for (text, note) in entries.items {
@@ -369,8 +433,10 @@ impl Index {
 
     /// The listed domain that a name is, or is under.
     pub fn find_name<'a>(&self, name: &'a str) -> Option<&'a str> {
-        let Kind::Names(names) = &self.0 else {
-            return None;
+        let names = match &self.0 {
+            Kind::Domains(names) => names,
+            Kind::Hosts(names) => return names.contains(name).then_some(name),
+            Kind::Networks(_) => return None,
         };
         let mut rest = name;
         loop {
@@ -414,8 +480,8 @@ mod tests {
     #[test]
     fn every_list_has_its_own_names() {
         let lists = known_lists();
-        let ids: HashSet<_> = lists.iter().map(|list| list.id).collect();
-        let rules: HashSet<_> = lists.iter().map(|list| list.rule_id).collect();
+        let ids: HashSet<_> = lists.iter().map(|list| &list.id).collect();
+        let rules: HashSet<_> = lists.iter().map(|list| &list.rule_id).collect();
         assert_eq!((ids.len(), rules.len()), (lists.len(), lists.len()));
     }
 
@@ -468,6 +534,37 @@ mod tests {
         assert_eq!(index.find_name("login.bank.test"), Some("login.bank.test"));
         for name in ["bank.test", "notevil.example", "example", ""] {
             assert_eq!(index.find_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn reads_a_hosts_file() {
+        let hosts = List {
+            format: Format::Hosts,
+            ..list("hagezi")
+        };
+        let parse = |text: &str| hosts.parse(&[text.to_owned()]);
+        let text = "127.0.0.1 localhost\n::1 ip6-localhost\nfe80::1%lo0 localhost\n\
+                    255.255.255.255\tbroadcasthost\n0.0.0.0 0.0.0.0\n! note\n; note\n\
+                    0.0.0.0 Evil.example www.evil.example # both\nbank.test\n";
+        let entries = parse(text).unwrap();
+        assert_eq!(entries.items.len(), 3);
+        let index = Index::new(&hosts, entries);
+        for name in ["evil.example", "www.evil.example", "bank.test"] {
+            assert_eq!(index.find_name(name), Some(name));
+        }
+        // Only the names themselves.
+        for name in ["a.evil.example", "login.bank.test", "example", "localhost"] {
+            assert_eq!(index.find_name(name), None, "{name}");
+        }
+
+        for text in [
+            "127.0.0.1 localhost\n",
+            "<html>\n<body>Not found</body>\n",
+            "203.0.113.5 printer.example\n",
+            "||evil.example^\n",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
         }
     }
 

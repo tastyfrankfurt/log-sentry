@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use log_sentry_detection::{KnownBad, known_lists};
+use log_sentry_detection::{
+    DetectionModule, KnownBad, List, add_own_lists, known_lists, read_own_lists,
+};
 use log_sentry_openobserve::OpenObserve;
 use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use sentry_core::http::RetryPolicy;
@@ -26,8 +28,9 @@ struct World {
 struct Setup {
     world: Arc<Mutex<World>>,
     check: KnownBad,
-    _server: MockServer,
-    _dir: TempDir,
+    module: Arc<dyn DetectionModule>,
+    server: MockServer,
+    dir: TempDir,
 }
 
 fn connection(src: &str, dst: &str, action: &str) -> Value {
@@ -58,6 +61,8 @@ fn list(file: &str) -> String {
         "tif.medium-onlydomains.txt" => "# Title\nevil.example\n".into(),
         "doh-onlydomains.txt" => "# Title\ndns.example\n".into(),
         "doh.txt" => "\n9.9.9.9\n".into(),
+        "own-hosts" => "127.0.0.1 localhost\n0.0.0.0 evil.example notevil.example\n".into(),
+        "own-ips" => "198.51.100.1 ; note\n".into(),
         // Refused, because it is empty.
         _ => String::new(),
     }
@@ -137,12 +142,14 @@ async fn setup() -> Setup {
         let name = file.rsplit('/').next().unwrap();
         *file = format!("{uri}/lists/{name}");
     }
-    let module = OpenObserve::new(&config, RetryPolicy::default()).unwrap();
+    let module: Arc<dyn DetectionModule> =
+        Arc::new(OpenObserve::new(&config, RetryPolicy::default()).unwrap());
     Setup {
         world,
-        check: KnownBad::new(lists, Arc::new(module), dir.path()),
-        _server: server,
-        _dir: dir,
+        check: KnownBad::new(lists, Arc::clone(&module), dir.path()),
+        module,
+        server,
+        dir,
     }
 }
 
@@ -295,4 +302,87 @@ async fn one_failed_search_does_not_repeat_the_other() {
     let world = setup.world.lock().unwrap();
     assert_eq!(world.written.len(), 9);
     assert_eq!(world.written[7]["rule_id"], "hagezi_threats");
+}
+
+/// Saves the file that a user would write, and reads it.
+fn own_lists(setup: &Setup, text: &str) -> Vec<List> {
+    let path = setup.dir.path().join("lists.yaml");
+    std::fs::write(&path, text.replace("SERVER", &setup.server.uri())).unwrap();
+    read_own_lists(&path).unwrap()
+}
+
+#[tokio::test]
+async fn reports_matches_with_the_users_lists() {
+    let setup = setup().await;
+    let own = own_lists(
+        &setup,
+        "lists:
+  - {name: my-hosts, url: SERVER/lists/own-hosts, format: hosts, category: games, level: critical}
+  - {name: my-ips, url: SERVER/lists/own-ips, format: addresses, category: bots, level: high}",
+    );
+    let mut lists = setup.check.lists().to_vec();
+    add_own_lists(&mut lists, own);
+    let check = KnownBad::new(lists, Arc::clone(&setup.module), setup.dir.path());
+    // The same connections and lookups as without them, and one more lookup.
+    assert_eq!(check.run(NOW).await.unwrap(), 10);
+
+    let world = setup.world.lock().unwrap();
+    let found: Vec<_> = world
+        .written
+        .iter()
+        .filter(|row| row["rule_id"].as_str().unwrap().starts_with("own_"))
+        .map(|row| {
+            json!([
+                row["rule_title"],
+                row["rule_level"],
+                row["device"],
+                row["lists"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(found),
+        json!([
+            // Higher than the level of DShield, so it is named after this one.
+            [
+                "Connection with a network on the my-ips list (bots)",
+                "high",
+                "192.168.1.20",
+                "my-ips,dshield,cins"
+            ],
+            // The lookup of a name under it, www.evil.example, is not in here.
+            [
+                "Lookup of a domain on the my-hosts list (games)",
+                "critical",
+                "192.168.1.30",
+                "my-hosts"
+            ],
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_new_address_replaces_the_old_entries() {
+    let setup = setup().await;
+    let run = async |file: &str, now| {
+        let text = format!(
+            "lists: [{{name: mine, url: SERVER/lists/{file}, format: addresses, category: x, \
+             level: low}}]"
+        );
+        let lists = own_lists(&setup, &text);
+        let check = KnownBad::new(lists, Arc::clone(&setup.module), setup.dir.path());
+        let matches = check.run(now).await.unwrap();
+        (matches, check.state().unwrap().lists["mine"].clone())
+    };
+    let (matches, state) = run("own-ips", NOW).await;
+    assert_eq!((matches, state.entries, state.problem), (1, 1, None));
+
+    // Tried at once, and the old entries are not reported under the new one.
+    let (matches, state) = run("missing", NOW + HOUR).await;
+    assert_eq!((matches, state.entries, state.allowed), (0, 0, 0));
+    assert_eq!(state.problem.unwrap(), "the list is not valid: it is empty");
+
+    // The mistake is corrected, so it does not wait for an hour either.
+    let (matches, state) = run("own-ips", NOW + HOUR + 1).await;
+    assert_eq!((matches, state.entries, state.problem), (1, 1, None));
 }

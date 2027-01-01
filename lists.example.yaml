@@ -1,0 +1,30 @@
+# Your own block lists, for the rules service. log-sentry downloads each one once
+# a day and reports the devices that used something on it. It blocks nothing.
+#
+# Copy this file to lists.local.yaml, take the # away from the lists that you
+# want, and set LOG_SENTRY_OWN_LISTS=./lists.local.yaml in .env. Then restart the
+# rules service. The README explains every setting.
+#
+#   name:     lower case letters, digits and hyphens
+#   url:      where the list is. It has to start with https://
+#   format:   addresses  an address or network on each line
+#             domains    a domain on each line, which stands for the names under it too
+#             hosts      a hosts file. Only the names themselves count
+#   category: your own word for what is on it, shown in matches and to the model
+#   level:    low, medium, high or critical
+lists:
+#  - name: ipsum
+#    url: https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt
+#    format: addresses
+#    category: attackers
+#    level: medium
+#  - name: fake-shops
+#    url: https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/fake-onlydomains.txt
+#    format: domains
+#    category: scams
+#    level: medium
+#  - name: phishing
+#    url: https://raw.githubusercontent.com/blocklistproject/Lists/master/phishing.txt
+#    format: hosts
+#    category: phishing
+#    level: medium

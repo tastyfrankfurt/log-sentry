@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    error::Error,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -20,6 +21,7 @@ use crate::{
     download::{DownloadError, download},
     list::{Entries, Index},
     network::Network,
+    rule::clean,
 };
 
 const FILE_NAME: &str = "lists.json";
@@ -73,6 +75,12 @@ pub struct ListState {
     pub local: usize,
     pub downloaded_at: Option<i64>,
     tried_at: Option<i64>,
+    /// Why the last download failed, if it did.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// Where the entries are from. Older versions did not save it.
+    #[serde(default)]
+    source: Option<String>,
     /// How many matches it had since it was first used, also those that are
     /// named after another list. This shows what blocking with it would do.
     pub allowed: u64,
@@ -112,7 +120,10 @@ impl StoredList {
                 .filter_map(|(text, _)| Network::parse(text))
                 .filter(|network| !network.is_local() && !network.is_too_large())
                 .collect(),
-            downloaded_at: state.lists.get(list.id).and_then(|list| list.downloaded_at),
+            downloaded_at: state
+                .lists
+                .get(&list.id)
+                .and_then(|list| list.downloaded_at),
         })
     }
 }
@@ -147,7 +158,14 @@ impl KnownBad {
     pub async fn run(&self, now: i64) -> Result<usize, KnownBadError> {
         let mut state = self.file.read()?;
         for list in &self.lists {
-            let entry = state.lists.entry(list.id.to_owned()).or_default();
+            let entry = state.lists.entry(list.id.clone()).or_default();
+            let source = list.source();
+            if entry.source.as_ref().is_some_and(|old| *old != source) {
+                // The user gave the name to another list.
+                stored(list, &self.dir).write(&Entries::default())?;
+                *entry = ListState::default();
+            }
+            entry.source = Some(source);
             if !is_due(entry.downloaded_at, now, DOWNLOAD_EVERY)
                 || !is_due(entry.tried_at, now, RETRY_AFTER)
             {
@@ -158,18 +176,24 @@ impl KnownBad {
             self.file.write(&state)?;
             match self.update(list).await {
                 Ok(entries) => {
-                    let entry = state.lists.entry(list.id.to_owned()).or_default();
+                    let entry = state.lists.entry(list.id.clone()).or_default();
+                    entry.problem = None;
                     entry.entries = entries.items.len();
                     entry.local = entries.local;
                     entry.downloaded_at = Some(now);
-                    info!(list = list.id, entries = entry.entries, "updated a list");
+                    info!(list = %list.id, entries = entry.entries, "updated a list");
                     self.file.write(&state)?;
                 }
-                Err(problem) => error!(
-                    list = list.id,
-                    error = &problem as &dyn std::error::Error,
-                    "could not update a list, using the last one"
-                ),
+                Err(problem) => {
+                    let entry = state.lists.entry(list.id.clone()).or_default();
+                    entry.problem = Some(explain(&problem));
+                    self.file.write(&state)?;
+                    error!(
+                        list = %list.id,
+                        error = &problem as &dyn Error,
+                        "could not update a list, using the last one"
+                    );
+                }
             }
         }
 
@@ -256,7 +280,7 @@ impl KnownBad {
                     (None, Some(listed)) if !blocked => (target, listed, false),
                     _ => continue,
                 };
-            tally.extend(found.iter().map(|(list, _)| (list.id, blocked)));
+            tally.extend(found.iter().map(|(list, _)| (list.id.as_str(), blocked)));
             let port = row
                 .dst_port
                 .map_or_else(|| "unknown".to_owned(), |port| port.to_string());
@@ -311,7 +335,7 @@ impl KnownBad {
             if found.is_empty() {
                 continue;
             }
-            tally.extend(found.iter().map(|(list, _)| (list.id, false)));
+            tally.extend(found.iter().map(|(list, _)| (list.id.as_str(), false)));
             let device = row.client.and_then(|text| text.parse::<IpAddr>().ok());
             let fields = json!({
                 "first_seen": row.first_seen,
@@ -334,7 +358,8 @@ impl KnownBad {
 
     async fn store(&self, mut matches: Vec<Match>) -> Result<usize, ModuleError> {
         // The most serious come first.
-        let levels = [Level::High, Level::Medium].map(|level| Value::from(level.as_str()));
+        let levels =
+            [Level::Critical, Level::High, Level::Medium].map(|level| Value::from(level.as_str()));
         matches.sort_by_key(|row| {
             let level = row.get("rule_level");
             levels
@@ -381,26 +406,26 @@ fn describe(
     let ((list, entry), others) = found.split_first()?;
     let mut detail = format!("{what}, in {entry}");
     if !others.is_empty() {
-        let names: Vec<_> = others.iter().map(|(list, _)| list.title).collect();
+        let names: Vec<_> = others.iter().map(|(list, _)| list.title.as_str()).collect();
         detail.push_str(&format!(", also on {}", names.join(", ")));
     }
-    let ids: Vec<_> = found.iter().map(|(list, _)| list.id).collect();
+    let ids: Vec<_> = found.iter().map(|(list, _)| list.id.as_str()).collect();
     let kind = if list.has_names() {
         "Lookup of a domain"
     } else {
         "Connection with a network"
     };
     let details = Details {
-        id: list.rule_id.into(),
+        id: list.rule_id.clone(),
         title: format!("{kind} on the {}", list.title),
         level: if blocked {
             list.level.min(Level::Medium)
         } else {
             list.level
         },
-        author: list.author.into(),
-        about: list.about.into(),
-        url: list.home_page.into(),
+        author: list.author.clone(),
+        about: list.about.clone(),
+        url: list.home_page.clone(),
     };
     let Value::Object(mut row) = fields else {
         return None;
@@ -416,6 +441,17 @@ fn describe(
         row.insert(name.into(), value);
     }
     Some(row)
+}
+
+/// An error with its causes. Part of it can be from a server.
+fn explain(problem: &dyn Error) -> String {
+    let mut text = problem.to_string();
+    let mut cause = problem.source();
+    while let Some(next) = cause {
+        text.push_str(&format!(": {next}"));
+        cause = next.source();
+    }
+    clean(&text)
 }
 
 fn warn_if(truncated: bool) {

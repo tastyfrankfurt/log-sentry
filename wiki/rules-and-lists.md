@@ -76,7 +76,7 @@ The pipelines have names that start with `log_sentry_sigma_`. log-sentry changes
 
 ```mermaid
 flowchart TD
-    pub["Spamhaus, DShield, CINS,<br/>Emerging Threats, FireHOL, HaGeZi"] -->|once a day| files["Lists on disk<br/>home addresses left out"]
+    pub["Spamhaus, DShield, CINS,<br/>Emerging Threats, FireHOL, HaGeZi,<br/>and your own lists"] -->|once a day| files["Lists on disk<br/>home addresses left out"]
     unifi[("unifi")] -->|"connections of<br/>the last hour"| addr{"Address on a list?"}
     pihole[("pihole")] -->|"lookups of<br/>the last hour"| name{"Domain on a list?"}
     files --> addr
@@ -91,8 +91,9 @@ flowchart TD
 - **The comparison is done inside log-sentry.** The lists never become part of a search, so long lists do not make OpenObserve slower.
 - **If several lists agree, there is one match.** It names all of them.
 - **A failed download changes nothing.** The last list stays in use, and the next try is an hour later.
+- **Your own lists work the same way.** They come from a YAML file. If you give a name another address, its old entries are deleted at once.
 
-The code is in [known_bad.rs](../crates/log-sentry-detection/src/known_bad.rs).
+The code is in [known_bad.rs](../crates/log-sentry-detection/src/known_bad.rs), and the reader of the YAML file in [own_lists.rs](../crates/log-sentry-detection/src/own_lists.rs).
 
 ## What reads the matches
 

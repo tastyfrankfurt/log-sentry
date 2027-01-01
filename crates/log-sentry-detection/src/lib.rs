@@ -18,6 +18,7 @@ pub mod kql;
 mod list;
 mod module;
 mod network;
+mod own_lists;
 mod progress;
 mod replay;
 mod review;
@@ -39,6 +40,7 @@ pub use module::{
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
 pub use network::Network;
+pub use own_lists::{OwnListsError, add_own_lists, read_own_lists};
 pub use progress::{Progress, Step};
 pub use replay::{
     Activity, Count, Counted, Direction, ReplayLogs, RuleHit, RuleStatus, StoredMatches,

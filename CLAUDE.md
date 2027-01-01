@@ -39,6 +39,7 @@ log-sentry/
 │   ├── workflows/               # CI, release, CodeQL, fuzzing
 │   └── release-notes/           # Optional hand-written notes for each version
 ├── docker-compose.yml           # Services, chosen with profiles
+├── lists.example.yaml           # Example of your own block lists
 └── control.example.yaml         # Example settings for firewall control
 ```
 
