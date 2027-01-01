@@ -13,7 +13,7 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Error)]
 pub enum DownloadError {
-    #[error("cannot download the rules")]
+    #[error("the download failed")]
     Http(#[from] HttpError),
     #[error("a download is larger than {0} bytes")]
     TooLarge(usize),

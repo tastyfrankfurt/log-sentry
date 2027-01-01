@@ -88,6 +88,7 @@ services:
       LOG_SENTRY_SPAMHAUS_DROP: ${LOG_SENTRY_SPAMHAUS_DROP:-true}
       # Can be empty, for none of these lists.
       LOG_SENTRY_LISTS: ${LOG_SENTRY_LISTS-dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses}
+      LOG_SENTRY_OWN_LISTS: /lists.yaml
       # With logs of Unbound, the rules also look at lookups that skip Pi-hole.
       LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
       OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
@@ -97,6 +98,13 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - rules:/state
+      # Your own lists. Read when the service starts. The example has none.
+      - type: bind
+        source: ${LOG_SENTRY_OWN_LISTS:-./lists.example.yaml}
+        target: /lists.yaml
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

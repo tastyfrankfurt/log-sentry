@@ -13,7 +13,19 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use log_sentry_detection::{Format, List, Network, known_lists};
 
-static LISTS: LazyLock<Vec<List>> = LazyLock::new(known_lists);
+static LISTS: LazyLock<Vec<List>> = LazyLock::new(|| {
+    let mut lists = known_lists();
+    // The form that only the user's own lists can have.
+    let hosts = lists
+        .iter()
+        .find(|list| list.format == Format::Domains)
+        .map(|list| List {
+            format: Format::Hosts,
+            ..list.clone()
+        });
+    lists.extend(hosts);
+    lists
+});
 
 #[derive(Debug, Arbitrary)]
 struct Input {
@@ -55,7 +67,7 @@ impl Line {
                     let (first, bits) = text.split_once('/').unwrap_or((&text, ""));
                     format!("{first}\t{first}\t{bits}")
                 }
-                Format::Addresses | Format::Domains => text,
+                Format::Addresses | Format::Domains | Format::Hosts => text,
             },
         }
     }
