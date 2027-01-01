@@ -36,6 +36,25 @@ LOG_SENTRY_SERVER_URL=http://host.docker.internal:11434 docker compose up -d --b
 
 Ollama is published on `127.0.0.1` only. If port 11434 is taken or reserved, set `OLLAMA_PORT` to another one.
 
+### Look inside a container
+
+There are two images with the same program. Use the normal one to run log-sentry, and the debug one only to find a problem.
+
+| Image | Base | Contains |
+|---|---|---|
+| `v<version>` | [Chainguard static](https://images.chainguard.dev/directory/image/static/overview) | log-sentry and the certificates for HTTPS. No shell or package manager, so an attacker finds no tools in it |
+| `v<version>-debug` | [Chainguard wolfi-base](https://images.chainguard.dev/directory/image/wolfi-base/overview) | Also a shell, `dig`, `curl`, `jq`, `openssl` and BusyBox, which has `ping`, `netstat`, `ps` and `vi` |
+
+The debug image can start next to a service that is running, with the network and the files of that service. This opens a shell next to `detect`:
+
+```sh
+docker run --rm -it --entrypoint sh \
+  --network container:log-sentry-detect-1 --volumes-from log-sentry-detect-1 \
+  ghcr.io/tastyfrankfurt/log-sentry:v<version>-debug
+```
+
+`docker compose ps` shows the names of the containers. The shell does not get the settings of the service, but it can read its passwords in `/run/secrets` and change its state in `/state`. It does not run as root. To build this image yourself, run `docker build --target debug --tag log-sentry:debug .`. Releases up to v0.6.0 have no debug image.
+
 ## Detection
 
 `sentry-cli run` searches the `unifi`, `pihole` and `unbound` streams every 5 minutes. The `unbound` one is optional. The model triages each case, and the result is stored in the `llm_triage` stream.
@@ -593,7 +612,7 @@ The context size is fixed at 8192 tokens, because changing it makes the server r
 3. If you want to write the release notes yourself, put them in `.github/release-notes/v<version>.md`. Otherwise GitHub writes them from the merged pull requests.
 4. Merge to `main`.
 
-When the checks pass, CI tags `v<version>` and publishes a [release](https://github.com/tastyfrankfurt/log-sentry/releases) with a Linux x86-64 binary, and pushes the Docker image to `ghcr.io/tastyfrankfurt/log-sentry`. The release notes give the image's digest. Nothing is published if that version is already released.
+When the checks pass, CI tags `v<version>` and publishes a [release](https://github.com/tastyfrankfurt/log-sentry/releases) with a Linux x86-64 binary, and pushes the normal and the debug Docker image to `ghcr.io/tastyfrankfurt/log-sentry`. The release notes give the digest of each. Nothing is published if that version is already released.
 
 ## Development
 
@@ -607,7 +626,7 @@ cargo deny check
 
 Outside tests, CI rejects `#[allow(...)]` and `#[expect(...)]`, so fix the finding instead.
 
-The Docker image and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
+The Docker images and the release binary are built with [cargo auditable](https://github.com/rust-secure-code/cargo-auditable), which stores the dependency list inside the binary. To check one for known vulnerabilities, run `cargo audit bin sentry-cli`.
 
 Two tests use a real OpenObserve. They write made-up logs and remove log-sentry's pipelines, so only use a new, throwaway instance. Some logs are 11 days old, so start it with `ZO_INGEST_ALLOWED_UPTO=480`. Set `TEST_OPENOBSERVE_URL`, `TEST_OPENOBSERVE_USER` and `TEST_OPENOBSERVE_PASSWORD`, then run them in this order. CI does the same for each pull request.
 
