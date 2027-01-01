@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
-use log_sentry_control::{Audit, AuditError, CONTROL_STREAM, Config};
+use log_sentry_control::{Audit, AuditError, CONTROL_STREAM, Config, Mode};
 use log_sentry_openobserve::{
     Credentials, OpenObserveClient, OpenObserveConfig, OpenObserveOptions,
 };
@@ -107,11 +107,19 @@ async fn stores_what_it_would_block_and_only_reads_the_firewall() {
     ];
     let setup = setup(200, json!({ "hits": hits })).await;
 
-    let dry = setup.audit.run(&config(), NOW, true).await.unwrap();
+    let dry = setup
+        .audit
+        .run(&config(), Mode::Audit, NOW, true)
+        .await
+        .unwrap();
     assert_eq!(dry.decisions["would_block"], 1);
     assert!(setup.sent(CONTROL_STREAM_END).await.is_empty());
 
-    let report = setup.audit.run(&config(), NOW, false).await.unwrap();
+    let report = setup
+        .audit
+        .run(&config(), Mode::Audit, NOW, false)
+        .await
+        .unwrap();
     assert_eq!(report.decisions["would_block"], 1);
     assert_eq!(report.decisions["zone_off"], 1);
     let stored = setup.sent(CONTROL_STREAM_END).await;
@@ -124,7 +132,7 @@ async fn stores_what_it_would_block_and_only_reads_the_firewall() {
     // The next run starts where this one stopped. The dry run did not count.
     setup
         .audit
-        .run(&config(), NOW + 60 * MINUTE, false)
+        .run(&config(), Mode::Audit, NOW + 60 * MINUTE, false)
         .await
         .unwrap();
     let ranges: Vec<(i64, i64)> = setup
@@ -153,12 +161,16 @@ async fn nothing_was_found_yet() {
         "unknown field 'dst_port'",
     ] {
         let setup = setup(400, json!({ "error": error })).await;
-        let report = setup.audit.run(&config(), NOW, false).await.unwrap();
+        let report = setup
+            .audit
+            .run(&config(), Mode::Audit, NOW, false)
+            .await
+            .unwrap();
         assert!(report.rows.is_empty());
         assert!(setup.sent(CONTROL_STREAM_END).await.is_empty());
     }
     let setup = setup(400, json!({ "error": "unknown field 'device'" })).await;
-    let error = setup.audit.run(&config(), NOW, false).await;
+    let error = setup.audit.run(&config(), Mode::Audit, NOW, false).await;
     assert!(matches!(error, Err(AuditError::Logs(_))));
 }
 
@@ -167,9 +179,17 @@ async fn an_unreachable_firewall_loses_nothing() {
     let hits = [connection("192.168.1.5", "203.0.113.4")];
     let setup = setup(200, json!({ "hits": hits })).await;
     setup.simulator.with(|state| state.zone_based = false);
-    let error = setup.audit.run(&config(), NOW, false).await.unwrap_err();
+    let error = setup
+        .audit
+        .run(&config(), Mode::Audit, NOW, false)
+        .await
+        .unwrap_err();
     assert!(matches!(error, AuditError::Firewall(_)));
     setup.simulator.with(|state| state.zone_based = true);
-    let report = setup.audit.run(&config(), NOW, false).await.unwrap();
+    let report = setup
+        .audit
+        .run(&config(), Mode::Audit, NOW, false)
+        .await
+        .unwrap();
     assert_eq!(report.rows.len(), 1);
 }

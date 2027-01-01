@@ -19,6 +19,7 @@ use crate::{
     DELAY_MINUTES, Details, DetectionModule, Level, List, ListError, MINUTE, Match, ModuleError,
     download::{DownloadError, download},
     list::{Entries, Index},
+    network::Network,
 };
 
 const FILE_NAME: &str = "lists.json";
@@ -87,6 +88,37 @@ pub struct KnownBad {
     module: Arc<dyn DetectionModule>,
     dir: PathBuf,
     file: StateFile<KnownBadState>,
+}
+
+/// The addresses of a list that the rules service downloaded.
+#[derive(Debug, Clone)]
+pub struct StoredList {
+    pub networks: Vec<Network>,
+    /// In microseconds. Nothing if it was never downloaded.
+    pub downloaded_at: Option<i64>,
+}
+
+impl StoredList {
+    /// Reads it from the state folder of the rules service, and changes nothing
+    /// there.
+    pub fn read(list: &List, state_dir: &Path) -> Result<Self, StateError> {
+        let state = StateFile::<KnownBadState>::new(state_dir, FILE_NAME).read()?;
+        let entries = stored(list, state_dir).read()?;
+        Ok(Self {
+            // Checked again, because the file could have been changed.
+            networks: entries
+                .items
+                .iter()
+                .filter_map(|(text, _)| Network::parse(text))
+                .filter(|network| !network.is_local() && !network.is_too_large())
+                .collect(),
+            downloaded_at: state.lists.get(list.id).and_then(|list| list.downloaded_at),
+        })
+    }
+}
+
+fn stored(list: &List, state_dir: &Path) -> StateFile<Entries> {
+    StateFile::new(state_dir, &format!("list_{}.json", list.id))
 }
 
 /// The lists that something is on, with the entry on each.
@@ -161,19 +193,15 @@ impl KnownBad {
             files.push(String::from_utf8_lossy(&bytes).into_owned());
         }
         let entries = list.parse(&files)?;
-        self.stored(list).write(&entries)?;
+        stored(list, &self.dir).write(&entries)?;
         Ok(entries)
-    }
-
-    fn stored(&self, list: &List) -> StateFile<Entries> {
-        StateFile::new(&self.dir, &format!("list_{}.json", list.id))
     }
 
     /// Only read for a search, because the lists can be large.
     fn load(&self, names: bool) -> Result<Vec<(&List, Index)>, StateError> {
         let mut loaded = Vec::new();
         for list in self.lists.iter().filter(|list| list.has_names() == names) {
-            let entries = self.stored(list).read()?;
+            let entries = stored(list, &self.dir).read()?;
             if !entries.items.is_empty() {
                 loaded.push((list, Index::new(list, entries)));
             }

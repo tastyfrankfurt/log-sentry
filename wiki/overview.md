@@ -18,7 +18,7 @@ flowchart TB
             preload["log-sentry<br/>preload"]
             detect["detect<br/>run"]
             rules["rules<br/>rules update"]
-            control["control<br/>control audit"]
+            control["control<br/>control audit or run"]
             replay["replay<br/>only when you start it"]
         end
     end
@@ -34,7 +34,8 @@ flowchart TB
     detect -->|alerts| outputs
     sources -->|rules and lists| rules
     rules <-->|"installs pipelines,<br/>searches, stores matches"| oo
-    gateway -->|"zones and rules,<br/>read only"| control
+    gateway -->|"zones and rules"| control
+    control -->|"its own rules and lists,<br/>only if you turn on blocking"| gateway
     control <-->|"reads matches,<br/>writes decisions"| oo
     replay -->|test lookups| pihole
     replay <-->|"checks the matches,<br/>writes test records"| oo
@@ -52,7 +53,7 @@ log-sentry does not collect logs. Something else has to send UniFi's logs to the
 
 ## Streams connect the services
 
-The services do not call each other. One writes to a stream in OpenObserve, and another reads it.
+The services do not call each other. One writes to a stream in OpenObserve, and another reads it. The only exception is that `control` reads the lists that `rules` downloaded, if you turn on blocking.
 
 ```mermaid
 flowchart LR

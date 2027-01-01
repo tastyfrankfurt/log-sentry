@@ -2,17 +2,38 @@ use std::{error::Error, net::IpAddr, pin::Pin};
 
 use log_sentry_detection::Network;
 
+use crate::Wanted;
+
 pub type FirewallError = Box<dyn Error + Send + Sync>;
 pub type FirewallFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, FirewallError>> + Send + 'a>>;
 
-/// One kind of firewall. It can only be read, so audit mode cannot change
-/// anything by mistake.
+/// One kind of firewall. This can only read, so audit mode cannot change anything
+/// by mistake.
 pub trait Firewall: Send + Sync {
     /// Names it in the results, such as `unifi`.
     fn name(&self) -> &'static str;
 
     fn layout(&self) -> FirewallFuture<'_, Layout>;
+}
+
+/// A firewall that log-sentry may change. Only blocking uses it.
+pub trait Enforcer: Firewall {
+    /// The most entries that one address list can have.
+    fn max_entries(&self) -> usize;
+
+    /// Makes what log-sentry has on the firewall match `wanted`, and never
+    /// touches anything else. Adds what is missing before it removes the rest.
+    /// With `dry_run`, it only reads.
+    fn apply<'a>(&'a self, wanted: &'a Wanted, dry_run: bool) -> FirewallFuture<'a, Applied>;
+}
+
+/// What was changed, or would be, for a person to read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub changes: Vec<String>,
+    /// What the firewall does not let log-sentry do, or the user turned off.
+    pub warnings: Vec<String>,
 }
 
 /// How a firewall is set up at the moment.
@@ -43,8 +64,10 @@ pub struct Rule {
     /// The names of the zones.
     pub from: String,
     pub to: String,
-    /// Made by the user, not by the firewall itself.
+    /// Made by the user, not by the firewall itself or by log-sentry.
     pub custom: bool,
+    /// Made by log-sentry.
+    pub managed: bool,
     pub action: Action,
     pub enabled: bool,
     pub logs: bool,

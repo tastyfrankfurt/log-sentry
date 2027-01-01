@@ -1,11 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
-};
+use std::net::IpAddr;
 
 use serde::Deserialize;
 
-use crate::{Config, Direction, Layout, Safe};
+use crate::{Config, Direction, Layout, Safe, safe::Resolved};
 
 /// A connection with an address on a list, as it is stored in `sigma_alerts`.
 #[derive(Debug, Clone, Deserialize)]
@@ -30,7 +27,7 @@ pub struct Connection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     WouldBlock,
-    /// Another rule blocked it.
+    /// A rule blocked it, of the user or of log-sentry.
     AlreadyBlocked,
     /// It is on the safe list, with the entry.
     Safe(String),
@@ -60,7 +57,7 @@ impl Decision {
 pub fn decide<'a>(
     config: &Config,
     layout: &'a Layout,
-    resolved: &BTreeMap<String, BTreeSet<IpAddr>>,
+    resolved: &Resolved,
     connection: &Connection,
 ) -> (Option<&'a str>, Decision) {
     let device: Option<IpAddr> = connection.device.parse().ok();
@@ -102,6 +99,8 @@ pub fn decide<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use log_sentry_detection::Network;
 
     use super::*;

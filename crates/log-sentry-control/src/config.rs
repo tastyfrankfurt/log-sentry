@@ -39,10 +39,20 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// Records what would be blocked, and changes nothing.
+    /// Records what would be blocked, and has no rules on the firewall.
     #[default]
     Audit,
+    /// Also blocks.
     Block,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Audit => "audit",
+            Self::Block => "block",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -171,9 +181,6 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
-        if self.mode == Mode::Block {
-            return Err("\"mode: block\" does not exist yet, use \"mode: audit\"".into());
-        }
         let known = known_lists();
         for id in &self.lists {
             match known.iter().find(|list| list.id == id) {
@@ -192,6 +199,12 @@ impl Config {
                     return Err(format!(
                         "the list {id} has domains. Block those in Pi-hole, because a firewall \
                          only sees addresses"
+                    ));
+                }
+                Some(list) if list.port.is_some() && self.mode == Mode::Block => {
+                    return Err(format!(
+                        "the list {id} is only about one port, and log-sentry can only block an \
+                         address on all ports. Use it in audit mode only"
                     ));
                 }
                 Some(_) => {}
@@ -255,7 +268,10 @@ mod tests {
     fn explains_mistakes() {
         let zones = "zones: {Internal: {}}";
         for (text, expected) in [
-            ("mode: block\nlists: [firehol]", "does not exist yet"),
+            (
+                "mode: block\nlists: [hagezi-dns-addresses]",
+                "audit mode only",
+            ),
             ("lists: [fire]", "no list called fire"),
             ("lists: [hagezi]", "Pi-hole"),
             ("lists: []", "at least one list"),

@@ -46,7 +46,11 @@ pub fn plan<'a>(config: &'a Config, layout: &'a Layout) -> Vec<Place<'a>> {
             let at = match zone.position.unwrap_or(config.position) {
                 Position::Before => 0,
                 Position::After => custom.len(),
-                Position::At(id) => custom.partition_point(|rule| rule.index < id),
+                Position::At(id) => custom.partition_point(|rule| {
+                    // As if the rules of log-sentry were not there.
+                    let own = rules().filter(|own| own.managed && own.index < rule.index);
+                    rule.index - i64::try_from(own.count()).unwrap_or(0) < id
+                }),
             };
             let after = custom.split_off(at);
             places.push(Place {
@@ -74,6 +78,35 @@ mod tests {
     use crate::Zone;
 
     #[test]
+    fn a_starting_id_does_not_count_the_rules_of_log_sentry() {
+        let config =
+            Config::parse("lists: [firehol]\nposition: 10001\nzones: {Internal: {}}").unwrap();
+        let rule = |index, managed: bool| Rule {
+            index,
+            name: index.to_string(),
+            from: "Internal".into(),
+            to: "External".into(),
+            custom: !managed,
+            managed,
+            action: Action::Allow,
+            enabled: true,
+            logs: false,
+        };
+        let layout = Layout {
+            internet: "External".into(),
+            zones: vec![Zone {
+                name: "Internal".into(),
+                networks: vec![],
+            }],
+            rules: vec![rule(10_000, false), rule(10_001, true), rule(10_002, false)],
+            ..Layout::default()
+        };
+        let places = plan(&config, &layout);
+        assert_eq!(places[0].before, [&layout.rules[0]]);
+        assert_eq!(places[0].after, [&layout.rules[2]]);
+    }
+
+    #[test]
     fn finds_the_place_among_the_custom_rules() {
         let rule = |index, custom, action| Rule {
             index,
@@ -81,6 +114,7 @@ mod tests {
             from: "Internal".into(),
             to: "External".into(),
             custom,
+            managed: false,
             action,
             enabled: true,
             logs: index == 30_000,

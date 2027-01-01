@@ -31,6 +31,8 @@ pub struct Network {
 struct Policy {
     id: String,
     system: bool,
+    /// Made with the API, on a console that counts those as its own.
+    fixed: bool,
     body: Value,
 }
 
@@ -39,6 +41,15 @@ struct Policy {
 pub struct State {
     /// Off on a console that still has the older kind of rules.
     pub zone_based: bool,
+    /// Counts the rules that a client makes as UniFi's own, which cannot be put
+    /// in another order. People saw some versions do that.
+    pub fixes_new_policies: bool,
+    /// Puts the rules that a client makes before the others, and not after.
+    pub new_policies_first: bool,
+    /// The key is from a user who can only look.
+    pub read_only: bool,
+    /// How many changes still work. After that, the console fails.
+    pub changes_left: Option<usize>,
     site: String,
     pub zones: Vec<Zone>,
     pub networks: Vec<Network>,
@@ -61,6 +72,10 @@ impl State {
     pub fn home() -> Self {
         let mut state = Self {
             zone_based: true,
+            fixes_new_policies: false,
+            new_policies_first: false,
+            read_only: false,
+            changes_left: None,
             site: String::new(),
             zones: Vec::new(),
             networks: Vec::new(),
@@ -136,11 +151,84 @@ impl State {
         self.policies.push(Policy {
             id: id.clone(),
             system,
+            fixed: false,
             body,
         });
         // Keeps the order otherwise.
         self.policies.sort_by_key(|policy| policy.system);
         id
+    }
+
+    /// Adds a list of IPv4 addresses, as a user would.
+    pub fn add_list(&mut self, name: &str, addresses: &[&str]) {
+        let items: Vec<Value> = addresses
+            .iter()
+            .map(|address| json!({ "type": "IP_ADDRESS", "value": address }))
+            .collect();
+        let id = self.new_id();
+        let list = json!({ "id": id, "type": "IPV4_ADDRESSES", "name": name, "items": items });
+        self.lists.push(list);
+    }
+
+    /// Changes one field of a rule, as a user would.
+    pub fn edit_policy(&mut self, name: &str, field: &str, value: Value) {
+        let mut policies = self.policies.iter_mut();
+        if let Some(policy) = policies.find(|policy| policy.body["name"] == name) {
+            policy.body[field] = value;
+        }
+    }
+
+    pub fn policy_named(&self, name: &str) -> Option<Value> {
+        let mut policies = self.policies.iter();
+        let found = policies.find(|policy| policy.body["name"] == name)?;
+        Some(found.body.clone())
+    }
+
+    /// The names of the rules from one zone to another, in order.
+    pub fn policies_between(&self, from: &str, to: &str) -> Vec<String> {
+        let pair = (self.zone(from), self.zone(to));
+        self.policies
+            .iter()
+            .filter(|policy| policy.pair() == (&pair.0, &pair.1))
+            .filter_map(|policy| Some(policy.body["name"].as_str()?.to_owned()))
+            .collect()
+    }
+
+    /// The entries of the list with this name.
+    pub fn list(&self, name: &str) -> Option<Vec<String>> {
+        let list = self.lists.iter().find(|list| list["name"] == name)?;
+        let items = list["items"].as_array()?.iter();
+        Some(
+            items
+                .filter_map(|item| Some(item["value"].as_str()?.to_owned()))
+                .collect(),
+        )
+    }
+
+    /// Every rule and list, to compare two states. A list is shown by its name
+    /// and not by its id, and rules are in order for each pair of zones.
+    pub fn configured(&self) -> Vec<String> {
+        let mut all: Vec<Value> = self
+            .lists
+            .iter()
+            .map(|list| {
+                let mut list = list.clone();
+                list["id"] = Value::Null;
+                list
+            })
+            .collect();
+        all.sort_by_key(|list| list["name"].to_string());
+        let mut policies: Vec<&Policy> = self.policies.iter().collect();
+        policies.sort_by(|a, b| a.pair().cmp(&b.pair()));
+        all.extend(policies.into_iter().map(|policy| policy.body.clone()));
+        let mut texts: Vec<String> = all.iter().map(Value::to_string).collect();
+        for list in &self.lists {
+            let (id, name) = (&list["id"], &list["name"]);
+            for text in &mut texts {
+                *text = text.replace(&id.to_string(), &name.to_string());
+            }
+        }
+        texts
     }
 
     /// Turns logging on for every rule from one zone to another.
@@ -179,6 +267,20 @@ impl State {
                 "Zone Based Firewall is not configured",
             ));
         }
+        if method != "GET" {
+            if self.read_only {
+                return Err(Refusal::new(
+                    403,
+                    "api.authorization.forbidden",
+                    "Forbidden",
+                ));
+            }
+            match &mut self.changes_left {
+                Some(0) => return Err(Refusal::new(500, "api.err.Unknown", "Internal error")),
+                Some(left) => *left -= 1,
+                None => {}
+            }
+        }
         let body = || {
             serde_json::from_slice::<Value>(body)
                 .map_err(|_| Refusal::invalid("the request has no valid JSON"))
@@ -209,9 +311,19 @@ impl State {
                 Ok((200, page(policies.collect(), query)?))
             }
             ("POST", ["firewall", "policies"]) => {
-                let body = body()?;
+                let mut body = body()?;
                 self.check_policy(&body)?;
+                // Since version 11, unless the client says otherwise.
+                if body.get("reportFlowEnabled").is_none() {
+                    body["reportFlowEnabled"] = true.into();
+                }
                 let id = self.insert(body, false);
+                let at = self.find(&id)?;
+                self.policies[at].fixed = self.fixes_new_policies;
+                if self.new_policies_first {
+                    let policy = self.policies.remove(at);
+                    self.policies.insert(0, policy);
+                }
                 Ok((201, self.policy(self.find(&id)?)))
             }
             (_, ["firewall", "policies", "ordering"]) => self.ordering(method, query, body),
@@ -298,7 +410,8 @@ impl State {
         {
             return Err(Refusal::not_found("Firewall zone"));
         }
-        let theirs = |policy: &Policy| !policy.system && policy.pair() == (&from, &to);
+        let theirs =
+            |policy: &Policy| !policy.system && !policy.fixed && policy.pair() == (&from, &to);
         if method == "PUT" {
             let body = body()?;
             let order = &body["orderedFirewallPolicyIds"];
@@ -308,6 +421,14 @@ impl State {
             current.sort_by(|a, b| a.id.cmp(&b.id));
             let mut sorted = wanted.clone();
             sorted.sort();
+            let fixed = |policy: &&Policy| policy.fixed && wanted.contains(&policy.id);
+            if self.policies.iter().any(|policy| fixed(&policy)) {
+                return Err(Refusal::new(
+                    400,
+                    "api.firewall.policy.ordering.non-user-defined-policy-ordering-forbidden",
+                    "Ordering is only for user-defined policies",
+                ));
+            }
             if !current.iter().map(|policy| &policy.id).eq(&sorted) {
                 return Err(Refusal::new(
                     400,
@@ -384,7 +505,7 @@ impl State {
         let mut answer = json!({
             "id": policy.id,
             "index": first + u64::try_from(place).unwrap_or(0),
-            "metadata": { "origin": origin(policy.system) },
+            "metadata": { "origin": origin(policy.system || policy.fixed) },
             "reportFlowEnabled": true,
         });
         for (name, value) in policy.body.as_object().into_iter().flatten() {

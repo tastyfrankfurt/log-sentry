@@ -1,7 +1,9 @@
 # Which matches with the lists of known bad addresses the firewall should block.
 # Copy this file to control.local.yaml. The README explains every setting.
 
-# "audit" only records what would be blocked. It is the only mode so far.
+# "audit" only records what would be blocked. "block" also adds rules to the
+# gateway, but only with "sentry-cli control run". Read "Turn on blocking" in the
+# README first.
 mode: audit
 
 # The lists that would block. The rules service has to use them too.
@@ -18,5 +20,5 @@ zones:
     # Never blocked in this zone: devices, or addresses and names on the internet.
     safe: []
 
-# Never blocked in any zone.
+# Never blocked in any zone. Put your DNS servers and VPN here before you block.
 safe: []

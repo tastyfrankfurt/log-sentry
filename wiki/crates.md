@@ -66,16 +66,22 @@ classDiagram
         <<trait>>
         reads the layout
     }
+    class Enforcer {
+        <<trait>>
+        changes log-sentry's rules
+    }
     DetectionModule --> RuleConverter : has one
     DetectionModule <|-- ReplayLogs
     ReviewLogs <|-- CheckLogs
     RuleConverter <|.. SqlConverter
     ReplayLogs <|.. OpenObserve
     CheckLogs <|.. OpenObserveClient
+    Firewall <|-- Enforcer
     Firewall <|.. UniFi
+    Enforcer <|.. UniFiEnforcer
 ```
 
-To add a log store, implement the first five. To add a firewall, implement `Firewall`. "Detection modules" and "Control modules" in the [main README](../README.md#detection-modules) say where to start.
+To add a log store, implement the first five. To add a firewall, implement `Firewall`, which is enough for audit mode, and `Enforcer` for blocking. "Detection modules" and "Control modules" in the [main README](../README.md#detection-modules) say where to start.
 
 ## Where each flow is in the code
 
