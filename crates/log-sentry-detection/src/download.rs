@@ -31,6 +31,16 @@ pub(crate) async fn download(
     max_bytes: usize,
     retry: &RetryPolicy,
 ) -> Result<Vec<u8>, DownloadError> {
+    download_with(url, max_bytes, retry, |_| {}).await
+}
+
+/// The same, and tells `received` how many bytes there are so far.
+pub(crate) async fn download_with(
+    url: Url,
+    max_bytes: usize,
+    retry: &RetryPolicy,
+    received: impl Fn(usize),
+) -> Result<Vec<u8>, DownloadError> {
     let client = http::client(CONNECT_TIMEOUT)?;
     retry
         .run("download", DownloadError::is_retryable, || async {
@@ -41,11 +51,13 @@ pub(crate) async fn download(
                 .timeout(TOTAL_TIMEOUT);
             let mut response = send(request).await?;
             let mut bytes = Vec::new();
+            received(0);
             while let Some(chunk) = response.chunk().await.map_err(HttpError::from)? {
                 if bytes.len() + chunk.len() > max_bytes {
                     return Err(DownloadError::TooLarge(max_bytes));
                 }
                 bytes.extend_from_slice(&chunk);
+                received(bytes.len());
             }
             Ok(bytes)
         })

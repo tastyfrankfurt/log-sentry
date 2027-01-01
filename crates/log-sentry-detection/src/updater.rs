@@ -16,8 +16,8 @@ use tracing::{error, info};
 
 use crate::{
     Archive, ArchiveError, DetectionModule, DownloadError, INTERVAL_MINUTES, Level, MINUTE,
-    ModuleError, Origin, Rule, Sentinel, Skipped, convert, convert_sentinel, counter::Counter,
-    download::download, history::History,
+    ModuleError, Origin, Progress, Rule, Sentinel, Skipped, Step, convert, convert_sentinel,
+    counter::Counter, download::download_with, history::History,
 };
 
 const FILE_NAME: &str = "rules.json";
@@ -159,6 +159,7 @@ pub struct Updater {
     file: StateFile<State>,
     state_dir: PathBuf,
     counter: Counter,
+    progress: Arc<dyn Progress>,
 }
 
 impl Updater {
@@ -175,7 +176,14 @@ impl Updater {
             file: StateFile::new(state_dir, FILE_NAME),
             state_dir: state_dir.to_owned(),
             counter: Counter::new(state_dir),
+            progress: Arc::new(()),
         }
+    }
+
+    /// Tells `progress` what each update is doing.
+    pub fn with_progress(mut self, progress: Arc<dyn Progress>) -> Self {
+        self.progress = progress;
+        self
     }
 
     pub fn state(&self) -> Result<State, StateError> {
@@ -208,12 +216,17 @@ impl Updater {
         }
         let url = Url::parse(&self.sources.sigma)
             .map_err(|error| DownloadError::from(HttpError::InvalidUrl(error.to_string())))?;
-        let archive = Archive::read(&download(url, MAX_ARCHIVE, &self.options.retry).await?)?;
+        let received = |bytes| self.progress.show(Step::DownloadingSigma { bytes });
+        let bytes = download_with(url, MAX_ARCHIVE, &self.options.retry, received).await?;
+        let archive = Archive::read(&bytes)?;
         let mut sentinel_checked = false;
         let mut conversion = convert(&archive, self.module.converter());
         let sentinel_commit = match &self.sources.sentinel {
             None => None,
-            Some(sentinel) => match sentinel.download(&self.options.retry).await {
+            Some(sentinel) => match sentinel
+                .download(&self.options.retry, self.progress.as_ref())
+                .await
+            {
                 Ok((commit, files)) => {
                     let (rules, skipped) =
                         convert_sentinel(&commit, &files, self.module.converter());
@@ -274,7 +287,9 @@ impl Updater {
             self.file.write(&state)?;
             return Ok(None);
         }
-        let files = sentinel.files_of(&commit, &self.options.retry).await?;
+        let files = sentinel
+            .files_of(&commit, &self.options.retry, self.progress.as_ref())
+            .await?;
         let (rules, skipped) = convert_sentinel(&commit, &files, self.module.converter());
         let (new, mut checked) = self.choose(&state, rules, now).await?;
         checked.skipped = skipped;
@@ -300,7 +315,9 @@ impl Updater {
     ) -> Result<(Vec<Rule>, Checked), UpdateError> {
         let mut checked = Checked::default();
         let mut rules = Vec::new();
-        for rule in candidates {
+        let total = candidates.len();
+        for (done, rule) in candidates.into_iter().enumerate() {
+            self.progress.show(Step::Trying { done, total });
             if state.disabled.contains(&rule.id) {
                 checked.held_back.push((rule, TURNED_OFF.into()));
                 continue;
@@ -361,6 +378,7 @@ impl Updater {
         let report = compare(&state.installed, &next, checked);
 
         check_count(&state.installed, &next)?;
+        self.progress.show(Step::Installing);
         self.replace(&state.installed, &next).await?;
         let old = std::mem::replace(&mut state.installed, next);
         if !old.rules.is_empty() && old.rules != state.installed.rules {
