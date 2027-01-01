@@ -9,7 +9,7 @@ use std::{
 
 use flate2::{Compression, write::GzEncoder};
 use log_sentry_detection::{
-    Archive, Sentinel, Sources, UpdateError, Updater, UpdaterOptions, convert,
+    Archive, Progress, Sentinel, Sources, Step, UpdateError, Updater, UpdaterOptions, convert,
 };
 use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use log_sentry_openobserve::{OpenObserve, SqlConverter};
@@ -777,6 +777,47 @@ async fn microsofts_rules_are_downloaded_and_installed() {
     let report = setup.updater.update(NOW, false).await.unwrap();
     assert_eq!((report.unchanged, report.removed.len()), (2, 0));
     assert_eq!(report.sentinel_commit.as_deref(), Some(COMMIT));
+}
+
+#[derive(Debug, Default)]
+struct Steps(Mutex<Vec<Step>>);
+
+impl Progress for Steps {
+    fn show(&self, step: Step) {
+        self.0.lock().unwrap().push(step);
+    }
+}
+
+#[tokio::test]
+async fn an_update_says_what_it_is_doing() {
+    let setup = setup_with(&[rule(1, "high", "one")], true).await;
+    setup.world.lock().unwrap().sentinel = sentinel_files(vec![sentinel_rule(10, "1h", COUNT)]);
+    let size = setup.world.lock().unwrap().archive.len();
+    let steps = Arc::new(Steps::default());
+    let updater = setup
+        .updater
+        .clone()
+        .with_progress(Arc::<Steps>::clone(&steps));
+    let trying = [0, 1].map(|done| Step::Trying { done, total: 2 });
+
+    updater.update(NOW, true).await.unwrap();
+    let mut seen = std::mem::take(&mut *steps.0.lock().unwrap());
+    // How many parts the download has depends on the network.
+    let parts = seen.partition_point(|step| matches!(step, Step::DownloadingSigma { .. }));
+    let rest = seen.split_off(parts);
+    assert_eq!(seen.first(), Some(&Step::DownloadingSigma { bytes: 0 }));
+    assert_eq!(seen.last(), Some(&Step::DownloadingSigma { bytes: size }));
+    let files = [0, 1].map(|files| Step::DownloadingSentinel { files });
+    assert_eq!(rest, [files, trying].concat(), "a dry run installs nothing");
+
+    updater.update(NOW, false).await.unwrap();
+    assert!(
+        steps
+            .0
+            .lock()
+            .unwrap()
+            .ends_with(&[trying[1], Step::Installing])
+    );
 }
 
 #[tokio::test]

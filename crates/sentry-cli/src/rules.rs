@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use clap::{Args, Subcommand};
+use indicatif::MultiProgress;
 use log_sentry_detection::{
     DEFAULT_SOURCE, DetectionModule, INTERVAL_MINUTES, KnownBad, List, Report, Rule, Sentinel,
     Sources, Updater, UpdaterOptions, add_own_lists, known_lists, read_own_lists,
@@ -19,7 +20,7 @@ use sentry_core::TimeRange;
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
-use crate::{run::now, secret};
+use crate::{progress::UpdateProgress, run::now, secret};
 
 pub const PASSWORD: &str = "OPENOBSERVE_RULES_PASSWORD";
 pub const PASSWORD_FILE: &str = "OPENOBSERVE_RULES_PASSWORD_FILE";
@@ -107,7 +108,11 @@ enum RulesCommand {
     Enable { id: String },
 }
 
-pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+pub async fn run(
+    args: RulesArgs,
+    state_dir: &Path,
+    screen: &MultiProgress,
+) -> anyhow::Result<ExitCode> {
     let password = secret::read(PASSWORD, PASSWORD_FILE)?
         .with_context(|| format!("set {PASSWORD} or {PASSWORD_FILE}"))?;
     let config = OpenObserveConfig {
@@ -124,6 +129,14 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
     };
     let options = UpdaterOptions::default();
     let mut module = OpenObserve::new(&config, options.retry.clone())?;
+    // With --watch nobody is waiting, and its output is a log.
+    let progress = match args.command {
+        RulesCommand::Update { watch: false, .. } => Some(Arc::new(UpdateProgress::start(
+            screen,
+            "Connecting to OpenObserve",
+        )?)),
+        _ => None,
+    };
     // The other commands use the searches that are already installed.
     if let RulesCommand::Update { watch, .. } = args.command {
         let resolvers = addresses(&args.allowed_resolvers)?;
@@ -132,7 +145,10 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         }
     }
     let module: Arc<dyn DetectionModule> = Arc::new(module);
-    let updater = Updater::new(sources, Arc::clone(&module), options, state_dir);
+    let mut updater = Updater::new(sources, Arc::clone(&module), options, state_dir);
+    if let Some(progress) = &progress {
+        updater = updater.with_progress(Arc::<UpdateProgress>::clone(progress));
+    }
 
     let mut lists = chosen_lists(args.spamhaus, &args.lists)?;
     // Compose sets a variable to nothing if it has no value.
@@ -147,6 +163,9 @@ pub async fn run(args: RulesArgs, state_dir: &Path) -> anyhow::Result<ExitCode> 
         }
         RulesCommand::Update { dry_run, .. } => {
             let report = updater.update(now()?, dry_run).await?;
+            if let Some(progress) = &progress {
+                progress.clear();
+            }
             print(&describe(&report, dry_run))?;
         }
         RulesCommand::List => print(&list(&updater, &known_bad, now()?)?)?,

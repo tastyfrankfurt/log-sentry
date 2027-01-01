@@ -19,6 +19,7 @@ mod list;
 mod module;
 mod network;
 mod own_lists;
+mod progress;
 mod replay;
 mod review;
 mod rule;
@@ -40,6 +41,7 @@ pub use module::{
 };
 pub use network::Network;
 pub use own_lists::{OwnListsError, add_own_lists, read_own_lists};
+pub use progress::{Progress, Step};
 pub use replay::{
     Activity, Count, Counted, Direction, ReplayLogs, RuleHit, RuleStatus, StoredMatches,
     TestRecord, TestResult, Traffic, Trigger,

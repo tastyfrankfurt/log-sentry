@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tracing::warn;
 
 use crate::{
-    Details, Level, MINUTE, Origin, Rule, RuleConverter, RuleFile, Skipped,
+    Details, Level, MINUTE, Origin, Progress, Rule, RuleConverter, RuleFile, Skipped, Step,
     download::{DownloadError, download},
     kql,
     rule::{clean, is_uuid},
@@ -94,9 +94,11 @@ impl Sentinel {
     pub(crate) async fn download(
         &self,
         retry: &RetryPolicy,
+        progress: &dyn Progress,
     ) -> Result<(String, Vec<RuleFile>), DownloadError> {
+        progress.show(Step::DownloadingSentinel { files: 0 });
         let commit = self.commit(retry).await?;
-        let files = self.files_of(&commit, retry).await?;
+        let files = self.files_of(&commit, retry, progress).await?;
         Ok((commit, files))
     }
 
@@ -137,6 +139,7 @@ impl Sentinel {
         &self,
         commit: &str,
         retry: &RetryPolicy,
+        progress: &dyn Progress,
     ) -> Result<Vec<RuleFile>, DownloadError> {
         let mut files = Vec::new();
         for (folder, index) in FOLDERS {
@@ -155,6 +158,7 @@ impl Sentinel {
                     path: format!("{SOLUTIONS}/{folder}/{path}"),
                     text: String::from_utf8_lossy(&bytes).into_owned(),
                 });
+                progress.show(Step::DownloadingSentinel { files: files.len() });
             }
         }
         Ok(files)

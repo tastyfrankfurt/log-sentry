@@ -112,7 +112,7 @@ Run the other commands in the running container, for example `docker compose exe
 
 | Command | What it does |
 |---|---|
-| `rules update` | Updates now. Add `--dry-run` to only see the changes. |
+| `rules update` | Updates now, and shows its progress if it runs in a terminal. Add `--dry-run` to only see the changes. |
 | `rules list` | Lists the installed rules and their IDs, and the lists of known bad addresses and domains. |
 | `rules rollback` | Restores the rules from before the last change and pauses updates. |
 | `rules resume` | Lets updates continue. |
