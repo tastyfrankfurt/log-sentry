@@ -47,7 +47,8 @@ pub use replay::{
     TestRecord, TestResult, Traffic, Trigger,
 };
 pub use review::{
-    Allowed, Blocked, Contact, Domain, Found, NearLookup, ReviewLogs, RuleMatch, RuleTest, Target,
+    Allowed, Blocked, ConnectionCount, Contact, Domain, Found, LookupCount, LookupName, NearLookup,
+    ReviewLogs, RuleMatch, RuleTest, Target,
 };
 pub use rule::{Conversion, Details, Level, Origin, Rule, Skipped};
 pub use sentinel::{Sentinel, convert_sentinel};

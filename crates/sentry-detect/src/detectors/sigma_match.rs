@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use log_sentry_detection::{ModuleError, ReviewLogs, RuleMatch, RuleTest, Target};
+use log_sentry_detection::{
+    ConnectionCount, LookupCount, ModuleError, ReviewLogs, RuleMatch, RuleTest, Target,
+};
 use sentry_core::{Case, RuleInfo, TimeRange};
 use tracing::{info, warn};
 
@@ -26,6 +28,11 @@ const TEST_TIME: i64 = 60 * MINUTE;
 const NEAR: i64 = 10 * MINUTE;
 const WIDE: i64 = 120 * MINUTE;
 const TARGET_HISTORY: i64 = 7 * DAY;
+/// Activity that took this long is reviewed over its whole time.
+const SLOW: i64 = 120 * MINUTE;
+/// The days to compare slow activity with, and the day of the match itself. The
+/// rules that look for something new compare with nine.
+const HISTORY_DAYS: i64 = 10;
 
 const MAX_MATCH_LINES: usize = 8;
 const MAX_TARGET_LINES: usize = 5;
@@ -33,6 +40,9 @@ const MAX_IPS_LINES: usize = 5;
 const MAX_FIREWALL_LINES: usize = 10;
 const MAX_BLOCKED_ROWS: usize = 1000;
 const MAX_BLOCKED_LINES: usize = 10;
+/// The most names to group by domain.
+const MAX_NAMES: usize = 5000;
+const MAX_DOMAIN_LINES: usize = 10;
 
 /// Reviews what the rules matched, once an hour.
 #[derive(Debug)]
@@ -107,6 +117,7 @@ impl SigmaMatch {
                 .and_then(|index: &usize| cases.get_mut(*index))
             {
                 case.last_seen = case.last_seen.max(row.last_seen);
+                case.first_seen = case.first_seen.into_iter().chain(row.first_seen).min();
                 if case.lines.len() <= MAX_MATCH_LINES {
                     case.lines.push(line);
                 }
@@ -117,6 +128,7 @@ impl SigmaMatch {
                 detector: self.name(),
                 key,
                 device: device.parse().ok(),
+                first_seen: row.first_seen,
                 last_seen: row.last_seen,
                 lines: vec![
                     one_line(&format!(
@@ -212,17 +224,134 @@ async fn related(
     let Some(source) = source else {
         return Ok(lines);
     };
+    let began = case
+        .first_seen
+        .filter(|began| time.saturating_sub(*began) >= SLOW)
+        // Nothing takes longer than the time that it is compared with.
+        .map(|began| began.max(time.saturating_sub(HISTORY_DAYS * DAY)));
     let range = TimeRange {
-        start: time.saturating_sub(window),
+        start: began.unwrap_or(time).saturating_sub(window),
         end: time.saturating_add(window),
     };
+    if let Some(began) = began {
+        let hours = time.saturating_sub(began) / (60 * MINUTE);
+        lines.push(format!("slow activity: it took {hours} h"));
+        let to = match target {
+            Some(Target::Address(address)) if address != source => Some(address),
+            _ => None,
+        };
+        lines.extend(day_lines(logs, source, to, time).await?);
+        if case.device.is_some() {
+            lines.extend(domain_lines(logs, source, range).await?);
+        }
+    }
     let alerts = logs.intrusion_alerts(source, range, MAX_IPS_LINES).await?;
     lines.extend(alerts.iter().map(|message| one_line(message)));
     lines.extend(blocked_lines(logs, source, range).await?);
     lines.extend(allowed_lines(logs, source, range, time).await?);
-    if case.device.is_some() {
+    if case.device.is_some() && began.is_none() {
         let left = MAX_CASE_LINES.saturating_sub(case.lines.len() + lines.len());
         lines.extend(ips_alert::dns_lines(logs, source, time, window, left).await?);
+    }
+    lines.truncate(MAX_CASE_LINES.saturating_sub(case.lines.len()));
+    Ok(lines)
+}
+
+/// What the source did on the day of the match and on the days before it, so that
+/// the model can tell a change from a habit.
+async fn day_lines(
+    logs: &dyn ReviewLogs,
+    source: IpAddr,
+    target: Option<IpAddr>,
+    time: i64,
+) -> Result<Vec<String>, ModuleError> {
+    let end = time.saturating_add(1);
+    let range = TimeRange {
+        start: end.saturating_sub(HISTORY_DAYS * DAY),
+        end,
+    };
+    let day = Duration::from_secs(24 * 60 * 60);
+    let lookups = logs.lookup_history(source, range, day).await?;
+    let connections = logs.connection_history(source, target, range, day).await?;
+    let mut days: BTreeMap<u32, (Option<LookupCount>, Option<ConnectionCount>)> = BTreeMap::new();
+    for row in lookups {
+        let part = row.part;
+        days.entry(part).or_default().0 = Some(row);
+    }
+    for row in connections {
+        let part = row.part;
+        days.entry(part).or_default().1 = Some(row);
+    }
+    Ok(days
+        .into_iter()
+        .take(usize::try_from(HISTORY_DAYS).unwrap_or_default())
+        .map(|(day, (lookups, connections))| {
+            let mut line = match day {
+                0 => format!("last 24 h: src={source}"),
+                1 => format!("1 day earlier: src={source}"),
+                _ => format!("{day} days earlier: src={source}"),
+            };
+            if let Some(row) = lookups {
+                line.push_str(&format!(
+                    " lookups={} different_names={} names_that_do_not_exist={}",
+                    row.lookups, row.names, row.missing
+                ));
+            }
+            if let Some(row) = connections {
+                line.push_str(&format!(
+                    " connections_allowed={} connections_blocked={}",
+                    row.allowed, row.blocked
+                ));
+                if let Some(target) = target {
+                    line.push_str(&format!(
+                        " to_{target}={} in_different_hours={}",
+                        row.to_target, row.target_hours
+                    ));
+                }
+            }
+            line
+        })
+        .collect())
+}
+
+/// The domains that the device looked up names under. Those with the most names
+/// that do not exist come first, then those with the most names.
+async fn domain_lines(
+    logs: &dyn ReviewLogs,
+    device: IpAddr,
+    range: TimeRange,
+) -> Result<Vec<String>, ModuleError> {
+    #[derive(Default)]
+    struct Domain {
+        missing: u64,
+        names: u64,
+        times: u64,
+    }
+    let mut domains: BTreeMap<String, Domain> = BTreeMap::new();
+    for row in logs.lookup_names(device, range, MAX_NAMES).await? {
+        let domain = domains.entry(group(&row.domain)).or_default();
+        domain.names += 1;
+        domain.missing += u64::from(row.missing);
+        domain.times = domain.times.saturating_add(row.times);
+    }
+    let count = domains.len();
+    let mut domains: Vec<_> = domains.into_iter().collect();
+    domains
+        .sort_by_key(|(_, domain)| std::cmp::Reverse((domain.missing, domain.names, domain.times)));
+    let mut lines: Vec<String> = domains
+        .into_iter()
+        .take(MAX_DOMAIN_LINES)
+        .map(|(name, domain)| {
+            one_line(&format!(
+                "dns client={device} different_names={} names_that_do_not_exist={} lookups={} \
+                 under={name}",
+                domain.names, domain.missing, domain.times
+            ))
+        })
+        .collect();
+    if count > lines.len() {
+        let more = count - lines.len();
+        lines.push(format!("dns client={device} and {more} other domains"));
     }
     Ok(lines)
 }
@@ -373,6 +502,7 @@ mod tests {
             url: String::new(),
             source_stream: String::new(),
             matches: 1,
+            first_seen: None,
             last_seen,
         };
         assert!(caused(

@@ -19,6 +19,8 @@ pub struct Case {
     /// The device on the home network that the case is about, if the detector
     /// could tell for sure.
     pub device: Option<IpAddr>,
+    /// When the activity began, in Unix microseconds, if the detector knows.
+    pub first_seen: Option<i64>,
     /// When the activity was last seen, in Unix microseconds.
     pub last_seen: i64,
     /// The log rows behind the case. This text comes from the network, so it

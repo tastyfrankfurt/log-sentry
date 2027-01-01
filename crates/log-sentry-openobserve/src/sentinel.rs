@@ -186,6 +186,19 @@ fn matches_sql(query: &Query, table: &Table<'_>, constants: &str) -> Result<Stri
     } else {
         NOW
     };
+    let (first, last) = match query.span {
+        // The row has the start of its day, and the review needs the whole day.
+        Some(span) if span >= DAY && seen == "\"TimeGenerated\"" => {
+            ("min(seen)", format!("max(seen) + {span}"))
+        }
+        _ if query.has("StartTimeUtc") => ("min(began)", "max(seen)".to_owned()),
+        _ => ("min(seen)", "max(seen)".to_owned()),
+    };
+    let began = if query.has("StartTimeUtc") {
+        "\"StartTimeUtc\""
+    } else {
+        seen
+    };
     let (device, target) = if table.name == LOOKUPS {
         ("\"SrcIpAddr\"".into(), column("DnsQuery"))
     } else {
@@ -199,10 +212,10 @@ fn matches_sql(query: &Query, table: &Table<'_>, constants: &str) -> Result<Stri
     };
     let detail = query.detail(table);
     Ok(format!(
-        "SELECT {NOW} AS _timestamp, max(seen) AS last_seen, min(seen) AS first_seen, \
+        "SELECT {NOW} AS _timestamp, {last} AS last_seen, {first} AS first_seen, \
          device, target, max(detail) AS detail, count(*) AS matches, {constants} \
          FROM (SELECT {device} AS device, {target} AS target, \
-         {seen} AS seen, {detail} AS detail FROM ({})) \
+         {began} AS began, {seen} AS seen, {detail} AS detail FROM ({})) \
          GROUP BY device, target",
         query.sql
     ))
@@ -346,6 +359,14 @@ struct Translator<'a> {
 }
 
 impl Translator<'_> {
+    /// How long a part of the time is that the query counts in.
+    fn period(&self, written: i64) -> i64 {
+        match self.counting {
+            Counting::AsWritten => written,
+            Counting::PerDay => DAY.max(written),
+        }
+    }
+
     fn argument(&mut self, name: &str, value: &Expr) -> Result<(), String> {
         let compare = |column: &str, operator| {
             Expr::Operator(
@@ -441,7 +462,8 @@ impl Translator<'_> {
             Stage::Summarize(values, by) => {
                 let mut results = Vec::new();
                 let mut groups = Vec::new();
-                let span = by.iter().filter_map(|item| time_bin(&item.value)).min();
+                let spans = by.iter().filter_map(|item| time_bin(&item.value));
+                let span = spans.map(|size| self.period(size)).min();
                 self.span = self.span.zip(span).map(|(old, new)| old.max(new));
                 for item in by {
                     let (name, value) = self.single(item)?;
@@ -869,10 +891,7 @@ impl Translator<'_> {
             ("now" | "ago", _) => Err("compares with the time of the run".into()),
             ("bin", [value, Expr::Time(size) | Expr::Number(size)]) if *size > 0 => {
                 let time = matches!(value, Expr::Name(name) if name == "TimeGenerated");
-                let size = match self.counting {
-                    Counting::PerDay if time => DAY.max(*size),
-                    _ => *size,
-                };
+                let size = if time { self.period(*size) } else { *size };
                 let value = self.value(value)?;
                 Ok(Sql {
                     text: format!("({0} - {0} % {size})", value.text),

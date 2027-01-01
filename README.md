@@ -270,6 +270,7 @@ The test exits with 0 only if every rule that it tested reacted. For a rule that
 
 - **One case** covers one rule, one device and one domain or address. It is not reported again for 24 hours.
 - **The most serious rules go first.** One review handles at most 30 cases, and the rest wait for the next one.
+- **Slow activity:** if what a rule matched took 2 hours or more, the model gets logs from that whole time, and not only from 10 minutes around it. It also gets a count of the device's lookups and connections for the last 10 days, and the domains with the most names. That shows whether the device always does this. Like the other lookups here, these are only the ones through Pi-hole.
 - **More logs:** if the model answers `insufficient_evidence`, log-sentry searches 2 hours on either side instead of 10 minutes and asks once more. The model cannot choose what is searched.
 - **Benign matches stay on record** in `sigma_alerts` and `llm_triage`.
 

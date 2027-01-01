@@ -25,7 +25,8 @@ use tempfile::TempDir;
 const ALLOWED: &str = "192.0.2.53";
 /// Goes in place of `{{lookups}}`, on one line.
 const DIRECT_LOOKUPS: &str = include_str!("../../log-sentry-openobserve/sql/direct_lookups.sql");
-const QUERIES: [&str; 15] = [
+const FIREWALL_EVENTS: &str = include_str!("../../log-sentry-openobserve/sql/firewall_events.sql");
+const QUERIES: [&str; 18] = [
     include_str!("../../log-sentry-openobserve/sql/ips_alerts.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_addresses.sql"),
     include_str!("../../log-sentry-openobserve/sql/device_dns.sql"),
@@ -41,6 +42,9 @@ const QUERIES: [&str; 15] = [
     include_str!("../../log-sentry-openobserve/sql/blocked_names.sql"),
     include_str!("../../log-sentry-openobserve/sql/failed_devices.sql"),
     include_str!("../../log-sentry-openobserve/sql/failed_names.sql"),
+    include_str!("../../log-sentry-openobserve/sql/lookup_history.sql"),
+    include_str!("../../log-sentry-openobserve/sql/lookup_names.sql"),
+    include_str!("../../log-sentry-openobserve/sql/connection_history.sql"),
 ];
 
 #[derive(Debug, Arbitrary)]
@@ -59,6 +63,9 @@ struct Input {
     direct: Answer<Direct>,
     blocked: Answer<Dns>,
     failed: Answer<Failed>,
+    lookup_history: Answer<Lookups>,
+    names: Answer<Name>,
+    connection_history: Answer<Connections>,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -143,7 +150,34 @@ struct Match {
     target: Option<Target>,
     text: String,
     matches: u64,
+    first_seen: Option<i64>,
     last_seen: i64,
+}
+
+/// What a device looked up in one part of the time.
+#[derive(Debug, Arbitrary)]
+struct Lookups {
+    part: u8,
+    lookups: u64,
+    names: u64,
+    missing: u64,
+}
+
+#[derive(Debug, Arbitrary)]
+struct Name {
+    domain: Target,
+    times: u64,
+    missing: bool,
+}
+
+/// The connections in one part of the time.
+#[derive(Debug, Arbitrary)]
+struct Connections {
+    part: u8,
+    allowed: u64,
+    blocked: u64,
+    to_target: u64,
+    target_hours: u64,
 }
 
 /// A test of a rule by `sentry-cli replay`.
@@ -318,7 +352,37 @@ impl Row for Match {
             "url": self.text,
             "source_stream": self.text,
             "matches": self.matches,
+            "first_seen": self.first_seen,
             "last_seen": self.last_seen,
+        })
+    }
+}
+
+impl Row for Lookups {
+    fn json(&self) -> Value {
+        json!({
+            "part": self.part,
+            "lookups": self.lookups,
+            "names": self.names,
+            "missing": self.missing,
+        })
+    }
+}
+
+impl Row for Name {
+    fn json(&self) -> Value {
+        json!({ "domain": self.domain.text(), "times": self.times, "missing": self.missing })
+    }
+}
+
+impl Row for Connections {
+    fn json(&self) -> Value {
+        json!({
+            "part": self.part,
+            "allowed": self.allowed,
+            "blocked": self.blocked,
+            "to_target": self.to_target,
+            "target_hours": self.target_hours,
         })
     }
 }
@@ -353,17 +417,25 @@ impl Row for Seen {
 /// values it has to be the same as the file, and each value has to be a number
 /// or a quoted address.
 fn identify(sql: &str) -> Option<usize> {
-    let lookups: Vec<&str> = DIRECT_LOOKUPS
-        .lines()
-        .filter(|line| !line.starts_with("--"))
-        .collect();
-    let lookups = lookups.join(" ");
+    let one_line = |sql: &str| {
+        let lines: Vec<&str> = sql
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("--"))
+            .collect();
+        lines.join(" ")
+    };
+    let lookups = one_line(DIRECT_LOOKUPS);
+    let events = one_line(FIREWALL_EVENTS);
     QUERIES.iter().position(|template| {
         let template: Vec<&str> = template
             .lines()
             .filter(|line| !line.starts_with("--"))
             .collect();
-        let template = template.join("\n").replace("{{lookups}}", &lookups);
+        let template = template
+            .join("\n")
+            .replace("{{lookups}}", &lookups)
+            .replace("{{events}}", &events);
         let mut pieces = template.split("{{");
         let Some(mut rest) = pieces.next().and_then(|start| sql.strip_prefix(start)) else {
             return false;
@@ -400,12 +472,13 @@ fn is_safe(name: &str, value: &str) -> bool {
         .strip_prefix('\'')
         .and_then(|value| value.strip_suffix('\''));
     match name {
-        "alert_time" | "length" | "more_than" => value.parse::<i64>().is_ok(),
+        "alert_time" | "end" | "length" | "more_than" => value.parse::<i64>().is_ok(),
         "domain" => quoted.is_some_and(|text| {
             text.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
         }),
         "device" | "address" => quoted.is_some_and(|text| text.parse::<IpAddr>().is_ok()),
+        "target" => quoted.is_some_and(|text| text.is_empty() || text.parse::<IpAddr>().is_ok()),
         "allowed" => quoted == Some(ALLOWED),
         "mac" => quoted.is_some_and(|text| {
             text.len() == 17 && text.bytes().all(|b| b == b':' || b.is_ascii_hexdigit())
@@ -487,6 +560,9 @@ fuzz_target!(|input: Input| {
             Some(12) => input.blocked.reply(),
             Some(13) => input.failed.reply(),
             Some(14) => input.dns.reply(),
+            Some(15) => input.lookup_history.reply(),
+            Some(16) => input.names.reply(),
+            Some(17) => input.connection_history.reply(),
             _ => {
                 // A panic here would only end the server's task.
                 *seen.lock().expect("not poisoned") = Some(sql.to_owned());

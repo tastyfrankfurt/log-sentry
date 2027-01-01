@@ -85,6 +85,8 @@ For a rule match, the related logs are:
 - IPS alerts, blocked connections and allowed connections of the device
 - what the device looked up in DNS
 
+These cover 10 minutes before and after the match. If the activity took 2 hours or more, such as a slow scan, they cover all of it. Then there is also a line for each of the last 10 days with the number of lookups and connections, and the lookups are counted for each domain.
+
 An attack from the internet has no home device, so the attacker's address is used for the firewall logs and IPS alerts.
 
 ## Which cases go on
