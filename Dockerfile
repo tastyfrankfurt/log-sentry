@@ -1,4 +1,4 @@
-FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS build
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS build
 RUN apk add --no-cache build-base cmake perl
 RUN cargo install cargo-auditable --version 0.7.8 --locked
 WORKDIR /src
