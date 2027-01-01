@@ -300,7 +300,7 @@ The test exits with 0 only if every rule that it tested reacted. For a rule that
 - **`audit`**, the default, records what it would block, and changes nothing.
 - **`block`** also adds a few rules to the gateway that block those addresses. You have to [turn it on](#turn-on-blocking) in two places.
 
-UniFi gateways are the first firewall that it supports. `control check` and `control audit` can only send reads to the gateway. The code that they use has no way to send a change.
+UniFi gateways are the first firewall that it supports. `control check`, `control export` and `control audit` can only send reads to the gateway. The code that they use has no way to send a change.
 
 ### What you need
 
@@ -339,6 +339,25 @@ UniFi gateways are the first firewall that it supports. `control check` and `con
    ```
 
 It runs once an hour, half an hour behind, and stores its decisions in the `log_sentry_control` stream. The first run covers the last 24 hours. The OpenObserve account needs to read `sigma_alerts` and write `log_sentry_control`. To see the decisions without storing them, use `control audit --dry-run`.
+
+### Export the firewall's setup
+
+`control export` prints how the firewall is set up, so that you can check it or have someone check it for you. It shows which traffic no rule logs, for example, or which rules allow more than you meant. It needs the API key and `UNIFI_URL`, but not OpenObserve, and it only reads:
+
+```sh
+docker compose --profile control run --rm -T --build control control export > firewall.local.json
+```
+
+Git ignores files that end in `.local.json`.
+
+- **The key** comes from the file that `UNIFI_API_KEY_FILE` names, or from `UNIFI_API_KEY`. It is never in the export.
+- **What it has:** the zones, networks, address and port lists, rules for switches (ACL), names of the VPNs, and every firewall rule with its filters and whether it is logged. That includes the rules that UniFi makes itself, such as "Block All Traffic".
+- **What it leaves out:** log-sentry only copies fields that it knows. Wi-Fi settings, passwords and VPN keys are not among them. UniFi's settings for sending logs are not in it either, so check those in UniFi.
+- **If something is missing,** `notRead` says which part the gateway did not give, and why.
+
+**The file describes your home network.** It has the addresses of your networks, and the names and device addresses in your rules. Look through it before you give it to anyone, and do not post it in public. log-sentry itself sends it nowhere.
+
+It has been tested with the imitation of the UniFi API, and not on a real gateway yet.
 
 ### Settings for the zones
 
@@ -559,6 +578,7 @@ Send `log_sentry_alerts` to a stream of its own, never to `unifi` or `pihole`, b
 | `sentry-cli run --once --dry-run` | Prints the results without storing them or saving progress. |
 | `sentry-cli rules` | Keeps the Sigma rules in OpenObserve up to date. See [Sigma rules](#sigma-rules). |
 | `sentry-cli control check` | Connects to the firewall, and shows its zones and where the rules would go. Exits with 0 only if it has all the zones in your settings. See [Firewall control](#firewall-control). |
+| `sentry-cli control export` | Prints how the firewall is set up, as JSON and without passwords or keys. See [Export the firewall's setup](#export-the-firewalls-setup). |
 | `sentry-cli control audit` | Records once an hour what the firewall should block, without changing it. `--once` runs it once. |
 | `sentry-cli control run` | Does what `mode` says, once an hour. `block` adds rules to the firewall, `audit` removes them. `--once` runs it once, and `--dry-run` only shows what would change. |
 | `sentry-cli control remove` | Removes every rule and list that log-sentry added to the firewall, and stops blocking. `--dry-run` only shows them. |

@@ -1,6 +1,7 @@
 use std::{error::Error, net::IpAddr, pin::Pin};
 
 use log_sentry_detection::Network;
+use serde_json::Value;
 
 use crate::Wanted;
 
@@ -15,6 +16,10 @@ pub trait Firewall: Send + Sync {
     fn name(&self) -> &'static str;
 
     fn layout(&self) -> FirewallFuture<'_, Layout>;
+
+    /// Everything that decides what the firewall allows and logs, in its own
+    /// terms, for someone to check. It must never have a password or a key.
+    fn export(&self) -> FirewallFuture<'_, Value>;
 }
 
 /// A firewall that log-sentry may change. Only blocking uses it.

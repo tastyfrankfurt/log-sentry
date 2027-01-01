@@ -11,3 +11,5 @@
 
 # Your own settings for sentry-cli control.
 *.local.yaml
+# What sentry-cli control export prints.
+*.local.json

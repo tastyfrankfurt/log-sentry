@@ -312,6 +312,10 @@ impl Firewall for UniFi {
     fn layout(&self) -> FirewallFuture<'_, Layout> {
         Box::pin(async { Ok(self.read_layout().await?) })
     }
+
+    fn export(&self) -> FirewallFuture<'_, Value> {
+        Box::pin(async { Ok(self.read_export().await?) })
+    }
 }
 
 pub(crate) fn find_internet(zones: &[api::Zone]) -> Result<&api::Zone, UniFiError> {

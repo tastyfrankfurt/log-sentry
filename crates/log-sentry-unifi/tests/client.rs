@@ -7,6 +7,7 @@ use log_sentry_control::{Firewall, Layout};
 use log_sentry_unifi::{Fingerprint, UniFi, UniFiConfig, UniFiError};
 use log_sentry_unifi_sim::{Simulator, State};
 use sentry_core::http::RetryPolicy;
+use serde_json::{Value, json};
 
 fn config(url: &str) -> UniFiConfig {
     UniFiConfig {
@@ -56,6 +57,64 @@ async fn reads_zones_networks_and_rules() {
     assert_eq!(custom[0].from, "IoT");
     assert_eq!(custom[0].to, "External");
     assert!(custom[0].logs);
+}
+
+async fn export(state: State) -> Value {
+    let simulator = Simulator::start("secret-key", state).await;
+    let firewall = UniFi::new(config(&simulator.url())).unwrap();
+    let export = firewall.export().await.unwrap();
+    assert!(simulator.received().iter().all(|r| r.method == "GET"));
+    assert!(!export.to_string().contains("secret"), "{export}");
+    export
+}
+
+#[tokio::test]
+async fn exports_the_rules_of_the_gateway_itself_too() {
+    let mut state = State::home();
+    state.log_all("IoT", "External");
+    state.add_policy("Cameras", "BLOCK", "IoT", "External", false);
+    state.add_list("Trusted", &["192.0.2.1"]);
+    state.vpn_servers = Some(vec![json!({
+        "id": "1", "type": "WIREGUARD", "name": "Phone", "enabled": true,
+        "privateKey": "secret", "new": { "password": "secret" },
+    })]);
+    let ports = json!({
+        "zoneId": state.zone("External"),
+        "trafficFilter": { "type": "PORT", "portFilter": { "items": [] } },
+    });
+    state.edit_policy("Cameras", "destination", ports.clone());
+    state.edit_policy("Cameras", "futureKey", "secret".into());
+    let export = export(state).await;
+
+    let policies = export["policies"].as_array().unwrap();
+    let between: Vec<_> = policies
+        .iter()
+        .filter(|policy| policy["from"] == "IoT" && policy["to"] == "External")
+        .collect();
+    assert_eq!(between[0]["name"], "Cameras");
+    assert_eq!(between[0]["destination"], ports);
+    assert_eq!(between[0]["loggingEnabled"], false);
+    assert_eq!(between[1]["name"], "Allow All Traffic");
+    assert_eq!(between[1]["metadata"]["origin"], "SYSTEM_DEFINED");
+    assert_eq!(between[1]["loggingEnabled"], true);
+
+    let network = &export["networks"][0];
+    assert_eq!(network["ipv4Configuration"]["hostIpAddress"], "192.168.1.1");
+    assert_eq!(network["hasIpv6"], false);
+    let list = &export["trafficMatchingLists"][0];
+    assert_eq!(list["items"][0]["value"], "192.0.2.1");
+    assert_eq!(export["vpnServers"][0]["name"], "Phone");
+    assert_eq!(export["notRead"], json!({}));
+}
+
+#[tokio::test]
+async fn an_export_says_what_it_could_not_read() {
+    let mut state = State::home();
+    state.vpn_servers = None;
+    let export = export(state).await;
+    assert!(export["notRead"]["vpnServers"].is_string());
+    assert!(export.get("vpnServers").is_none());
+    assert_eq!(export["aclRules"], json!([]));
 }
 
 #[tokio::test]

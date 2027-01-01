@@ -38,6 +38,9 @@ pub struct ControlArgs {
 enum ControlCommand {
     /// Connect to the firewall, and show the zones and where rules would go
     Check(FirewallArgs),
+    /// Print how the firewall is set up, as JSON, to check it or have it checked.
+    /// This only reads. Passwords and keys are left out
+    Export(UniFiArgs),
     /// Record what would be blocked, once an hour. Nothing is changed on the firewall
     Audit(LoopArgs),
     /// Do what the mode in the settings says, once an hour. With "mode: block", this
@@ -98,6 +101,12 @@ struct FirewallArgs {
         default_value = "control.local.yaml"
     )]
     config: PathBuf,
+    #[command(flatten)]
+    unifi: UniFiArgs,
+}
+
+#[derive(Args)]
+struct UniFiArgs {
     /// Address of the UniFi gateway, such as https://192.168.1.1
     #[arg(long, env = "UNIFI_URL")]
     unifi_url: String,
@@ -110,20 +119,22 @@ struct FirewallArgs {
 }
 
 impl FirewallArgs {
-    /// This can only read.
-    fn firewall(&self) -> anyhow::Result<UniFi> {
-        Ok(UniFi::new(self.unifi()?)?)
-    }
-
     fn blocking(&self, lists: &ListsArgs, state_dir: &Path) -> anyhow::Result<Blocking> {
         let lists = lists.lists_dir.as_deref();
         let lists = lists.filter(|dir| !dir.as_os_str().is_empty());
-        let firewall = UniFiEnforcer::new(self.unifi()?)?;
+        let firewall = UniFiEnforcer::new(self.unifi.config()?)?;
         let lists = lists.unwrap_or(state_dir);
         Ok(Blocking::new(Box::new(firewall), state_dir, lists))
     }
+}
 
-    fn unifi(&self) -> anyhow::Result<UniFiConfig> {
+impl UniFiArgs {
+    /// This can only read.
+    fn firewall(&self) -> anyhow::Result<UniFi> {
+        Ok(UniFi::new(self.config()?)?)
+    }
+
+    fn config(&self) -> anyhow::Result<UniFiConfig> {
         let key =
             secret::read(KEY, KEY_FILE)?.with_context(|| format!("set {KEY} or {KEY_FILE}"))?;
         // Compose sets a variable to nothing if it has no value.
@@ -147,6 +158,7 @@ pub async fn run(args: ControlArgs, state_dir: &Path) -> anyhow::Result<ExitCode
         ControlCommand::Check(args) => {
             let config = Config::read(&args.config)?;
             let layout = args
+                .unifi
                 .firewall()?
                 .layout()
                 .await
@@ -157,6 +169,12 @@ pub async fn run(args: ControlArgs, state_dir: &Path) -> anyhow::Result<ExitCode
             } else {
                 ExitCode::FAILURE
             })
+        }
+        ControlCommand::Export(args) => {
+            let export = args.firewall()?.export().await;
+            let export = export.map_err(anyhow::Error::from_boxed)?;
+            print(&serde_json::to_string_pretty(&export)?)?;
+            Ok(ExitCode::SUCCESS)
         }
         ControlCommand::Audit(args) => watch(args, None, state_dir).await,
         ControlCommand::Run { args, lists } => {
@@ -190,7 +208,7 @@ async fn watch(
     blocking: Option<&Blocking>,
     state_dir: &Path,
 ) -> anyhow::Result<ExitCode> {
-    let firewall = Box::new(args.firewall.firewall()?);
+    let firewall = Box::new(args.firewall.unifi.firewall()?);
     let audit = Audit::new(args.logs.client()?, firewall, state_dir);
     // Finds a problem with the settings now, and not in the first run.
     Config::read(&args.firewall.config)?;
