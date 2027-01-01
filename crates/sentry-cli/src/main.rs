@@ -12,6 +12,7 @@ mod alerts;
 mod context;
 mod control;
 mod eval;
+mod progress;
 mod replay;
 mod rules;
 mod run;
@@ -19,6 +20,7 @@ mod secret;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use indicatif::MultiProgress;
 use sentry_core::{DEFAULT_MODEL, DEFAULT_SERVER_URL, DigestCheck, DigestStore, ModelConfig};
 use sentry_triage::{
     AnswerMode, ClientOptions, ModelClient, Outcome, check_health, preload, watch,
@@ -97,18 +99,20 @@ struct PreloadArgs {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
+    let screen = MultiProgress::new();
+    let logs = progress::LogWriter(screen.clone());
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .with_ansi(io::stderr().is_terminal())
-        .with_writer(io::stderr)
+        .with_writer(move || logs.clone())
         .init();
 
     let cli = Cli::parse();
     // Dropping the command cancels any request that is in progress.
     tokio::select! {
-        result = run(cli) => result,
+        result = run(cli, &screen) => result,
         signal = shutdown_signal() => {
             signal.context("cannot listen for shutdown signals")?;
             info!("shutting down");
@@ -117,7 +121,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     }
 }
 
-async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+async fn run(cli: Cli, screen: &MultiProgress) -> anyhow::Result<ExitCode> {
     let config = ModelConfig {
         server_url: cli.settings.server_url,
         model: cli.settings.model,
@@ -134,7 +138,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Run(args) => run::run(args, &client, mode, &cli.settings.state_dir).await,
         Command::TestAlert(args) => run::test_alerts(args, &cli.settings.state_dir).await,
-        Command::Rules(args) => rules::run(args, &cli.settings.state_dir).await,
+        Command::Rules(args) => rules::run(args, &cli.settings.state_dir, screen).await,
         Command::Control(args) => control::run(args, &cli.settings.state_dir).await,
         Command::Replay(args) => replay::run(args, &cli.settings.state_dir).await,
         Command::Eval(args) => eval::run(args, &client, mode).await,

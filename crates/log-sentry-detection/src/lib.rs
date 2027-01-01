@@ -18,6 +18,7 @@ pub mod kql;
 mod list;
 mod module;
 mod network;
+mod progress;
 mod replay;
 mod review;
 mod rule;
@@ -38,6 +39,7 @@ pub use module::{
     RuleConverter, SentinelSearch, SigmaRequest, SigmaSearch,
 };
 pub use network::Network;
+pub use progress::{Progress, Step};
 pub use replay::{
     Activity, Count, Counted, Direction, ReplayLogs, RuleHit, RuleStatus, StoredMatches,
     TestRecord, TestResult, Traffic, Trigger,
