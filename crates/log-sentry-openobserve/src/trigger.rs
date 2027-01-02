@@ -24,21 +24,11 @@ pub fn trigger(rule: &Rule) -> Result<Trigger, String> {
     if rule.search.contains(ANSWER_END) {
         return Err("needs a DNS server that gives a harmful answer".into());
     }
-    let firewall = format!("FROM {} AND ", Stream::Unifi.source());
-    let (stream, rest) = LOOKUP_ENDS
-        .into_iter()
-        .map(|end| (Stream::Pihole, end))
-        .chain([(Stream::Unifi, firewall.as_str())])
-        .find_map(|(stream, end)| {
-            let (_, rest) = rule.search.split_once(end)?;
-            Some((stream, rest))
-        })
-        .ok_or("its search has an unknown form")?;
-    let mut parser = Parser {
-        tokens: tokens(rest)?,
-        position: 0,
-    };
-    let condition = parser.primary(0)?;
+    let Search {
+        stream,
+        condition,
+        rest: parser,
+    } = read(&rule.search)?;
     let count = parser.count(rule)?;
 
     let ways = ways(&condition)?;
@@ -57,14 +47,54 @@ pub fn trigger(rule: &Rule) -> Result<Trigger, String> {
     Ok(Trigger { activity, count })
 }
 
+/// The search of a Sigma rule, taken apart.
+pub(crate) struct Search {
+    pub(crate) stream: Stream,
+    pub(crate) condition: Condition,
+    rest: Parser,
+}
+
+impl Search {
+    /// Whether the rule only looks at single lookups, and does not count them.
+    pub(crate) fn is_about_one_lookup(&self) -> bool {
+        let rest = self.rest.tokens.get(self.rest.position..);
+        self.stream == Stream::Pihole
+            && tokens("GROUP BY client, domain, qtype").is_ok_and(|end| rest == Some(&end))
+    }
+}
+
+/// Reads the condition of a Sigma rule from its search.
+pub(crate) fn read(search: &str) -> Result<Search, String> {
+    let firewall = format!("FROM {} AND ", Stream::Unifi.source());
+    let (stream, rest) = LOOKUP_ENDS
+        .into_iter()
+        .map(|end| (Stream::Pihole, end))
+        .chain([(Stream::Unifi, firewall.as_str())])
+        .find_map(|(stream, end)| {
+            let (_, rest) = search.split_once(end)?;
+            Some((stream, rest))
+        })
+        .ok_or("its search has an unknown form")?;
+    let mut parser = Parser {
+        tokens: tokens(rest)?,
+        position: 0,
+    };
+    let condition = parser.primary(0)?;
+    Ok(Search {
+        stream,
+        condition,
+        rest: parser,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     Word(String),
     Text(String),
     Symbol(char),
 }
 
-fn tokens(sql: &str) -> Result<Vec<Token>, String> {
+pub(crate) fn tokens(sql: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut characters = sql.chars().peekable();
     while let Some(character) = characters.next() {
@@ -107,7 +137,7 @@ fn is_word(character: char) -> bool {
 
 /// A condition on one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Condition {
+pub(crate) enum Condition {
     All(Vec<Self>),
     Any(Vec<Self>),
     Not(Box<Self>),
@@ -417,13 +447,13 @@ fn activity(stream: Stream, values: &Values) -> Option<Activity> {
 
 /// A part of a `LIKE` pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Piece {
+pub(crate) enum Piece {
     Is(char),
     One,
     Many,
 }
 
-fn pieces(pattern: &str) -> Vec<Piece> {
+pub(crate) fn pieces(pattern: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut characters = pattern.chars();
     while let Some(character) = characters.next() {

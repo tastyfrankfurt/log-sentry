@@ -55,10 +55,14 @@ The code is in [updater.rs](../crates/log-sentry-detection/src/updater.rs).
 flowchart LR
     rule["Installed rule"] --> kind{"Sigma rule that counts over<br/>more than 15 minutes?"}
     kind -->|no| back{"Compares with<br/>earlier days?"}
-    back -->|no| pipe["Scheduled pipeline<br/>OpenObserve runs it"]
+    back -->|no| live{"Real time is on, and it is a serious<br/>rule about a single lookup?"}
+    live -->|yes| now["Real-time pipeline<br/>OpenObserve checks each line"]
+    live -->|no| pipe["Scheduled pipeline<br/>OpenObserve runs it"]
     kind -->|yes| service["The rules service<br/>runs it every 15 minutes"]
     back -->|yes| daily["The rules service<br/>runs it once a day"]
     logs[("unifi, pihole,<br/>unbound")] --> pipe
+    logs -->|"pihole only"| now
+    now -->|"one row for each lookup"| sigma
     logs --> service
     logs --> daily
     pipe -->|"at most 100 rows a run"| sigma[("sigma_alerts")]
@@ -72,7 +76,28 @@ One rule does run only at midnight UTC, as a pipeline: the version of Microsoft'
 
 Two of Microsoft's DNS rules compare the last day with the nine days before. A pipeline cannot do that, because it only gets the logs since its last run. So the `rules` service searches all ten days itself, once a day. If fewer than three of the earlier days have lookups, everything would look new. The rule then waits, and the service looks again an hour later.
 
-The pipelines have names that start with `log_sentry_sigma_`. log-sentry changes no others.
+The scheduled pipelines have names that start with `log_sentry_sigma_`, and the real-time one is called `log_sentry_realtime`. log-sentry changes no others.
+
+## Rules in real time
+
+This is off unless you set `LOG_SENTRY_REALTIME_RULES=true`. One pipeline then gets every line that is sent to `pihole`:
+
+```mermaid
+flowchart LR
+    sent["Lines from your<br/>log setup"] --> pipe["Pipeline<br/>log_sentry_realtime"]
+    pipe -->|"every line, unchanged"| pihole[("pihole")]
+    pipe -->|"a copy"| check{"Function: does a<br/>rule match?"}
+    check -->|yes| sigma[("sigma_alerts")]
+    check -->|no| drop["Drop the copy"]
+```
+
+- **The way back to `pihole` does not depend on the function.** Without it, OpenObserve would throw the logs away. Each update checks that it is there.
+- **The function is made from the SQL of the installed rules.** A rule that it cannot express exactly stays on its schedule. Text from a rule only ends up inside quotes, and is written as hexadecimal if it has any special characters.
+- **A rule that moves is never without a pipeline.** The new one is added before the old one is removed.
+- **If it is not possible, nothing is lost.** If `pihole` already has a real-time pipeline of yours, or OpenObserve refuses the new one, the rules stay on their schedule and the log says why.
+- **Lookups sent straight to Unbound** are in another stream, so a scheduled pipeline still checks those.
+
+The code is in [realtime.rs](../crates/log-sentry-openobserve/src/realtime.rs).
 
 ## Lists of known bad addresses and domains
 

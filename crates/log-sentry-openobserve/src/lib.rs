@@ -1,6 +1,7 @@
 //! The detection module for OpenObserve. It turns rules into SQL, runs them as
-//! scheduled pipelines and stores their matches in a stream. It also has the
-//! client that the other crates search and write with.
+//! scheduled pipelines, or some of them in a real-time one, and stores their
+//! matches in a stream. It also has the client that the other crates search and
+//! write with.
 #![forbid(unsafe_code)]
 
 pub mod cef;
@@ -9,6 +10,7 @@ mod client;
 mod dns;
 mod module;
 mod pipelines;
+mod realtime;
 mod replay;
 mod review;
 mod sentinel;

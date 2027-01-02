@@ -19,7 +19,7 @@ Routing for work on log-sentry (ICM Layer 1). [IDENTITY.md](IDENTITY.md) has the
 | Add a detector | Same folder | "Adding a detector" below |
 | Change or add a search | `crates/log-sentry-openobserve/sql/` | `src/sql.rs` in the same crate, "Adding a search" below |
 | Change how rules are downloaded, checked or updated | `crates/log-sentry-detection/src/` | `updater.rs`, then `sigma.rs`, `sentinel.rs`, `list.rs` or `own_lists.rs` |
-| Change how a rule becomes SQL | `crates/log-sentry-openobserve/src/` | `sigma.rs` or `sentinel.rs`, `pipelines.rs` |
+| Change how a rule becomes SQL | `crates/log-sentry-openobserve/src/` | `sigma.rs` or `sentinel.rs`, `pipelines.rs`. `realtime.rs` for the rules in real time |
 | Support another log store | New crate | `module.rs`, `review.rs`, `checks.rs`, `replay.rs` in `log-sentry-detection/src/`, and its `tests/module.rs` |
 | Change firewall decisions | `crates/log-sentry-control/src/` | `decide.rs`, `plan.rs`, `control.example.yaml`. The search of the audit is in `sql/` of the same crate |
 | Change blocking | `wanted.rs` and `blocking.rs` in the same folder | `wiki/firewall-control.md`, `log-sentry-unifi/src/enforce.rs`, `log-sentry-control/tests/blocking.rs` |

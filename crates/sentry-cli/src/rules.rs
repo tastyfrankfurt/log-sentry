@@ -18,7 +18,7 @@ use log_sentry_openobserve::{ALERT_STREAM, OpenObserve};
 use log_sentry_openobserve::{Credentials, OpenObserveConfig};
 use sentry_core::TimeRange;
 use tokio::time::MissedTickBehavior;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{progress::UpdateProgress, run::now, secret};
 
@@ -81,6 +81,15 @@ pub struct RulesArgs {
     /// devices asked it. Empty to leave that out
     #[arg(long, env = "LOG_SENTRY_ALLOWED_RESOLVERS", default_value = "")]
     allowed_resolvers: String,
+    /// Check Pi-hole's lookups as they arrive, for the serious DNS rules. All of
+    /// Pi-hole's logs then go through one pipeline in OpenObserve
+    #[arg(
+        long,
+        env = "LOG_SENTRY_REALTIME_RULES",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    realtime: bool,
     #[command(subcommand)]
     command: RulesCommand,
 }
@@ -128,7 +137,8 @@ pub async fn run(
         sentinel: args.sentinel.then(Sentinel::default),
     };
     let options = UpdaterOptions::default();
-    let mut module = OpenObserve::new(&config, options.retry.clone())?;
+    let mut module =
+        OpenObserve::new(&config, options.retry.clone())?.with_real_time(args.realtime);
     // With --watch nobody is waiting, and its output is a log.
     let progress = match args.command {
         RulesCommand::Update { watch: false, .. } => Some(Arc::new(UpdateProgress::start(
@@ -142,6 +152,16 @@ pub async fn run(
         let resolvers = addresses(&args.allowed_resolvers)?;
         if !resolvers.is_empty() {
             add_unbound(&mut module, &resolvers, watch).await?;
+        }
+        // Installing says so too, but a dry run does not get there.
+        if args.realtime
+            && !watch
+            && let Some(name) = module.other_real_time_pipeline().await?
+        {
+            warn!(
+                pipeline = name,
+                "pihole already has a real-time pipeline, so all rules stay on their schedule"
+            );
         }
     }
     let module: Arc<dyn DetectionModule> = Arc::new(module);
@@ -418,7 +438,8 @@ fn describe(report: &Report, dry_run: bool) -> String {
         lines.push(format!("  {}: {}", skipped.path, skipped.reason));
     }
     lines.push(format!(
-        "OpenObserve runs most rules every {INTERVAL_MINUTES} minutes. The others only run while \
+        "OpenObserve runs most rules every {INTERVAL_MINUTES} minutes, or as lookups arrive if \
+         you turned that on. The others only run while \
          \"rules update --watch\" does. Matches are stored in {ALERT_STREAM}."
     ));
     lines.join("\n")

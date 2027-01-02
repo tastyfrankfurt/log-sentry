@@ -44,6 +44,7 @@ pub struct OpenObserve {
     converter: SqlConverter,
     /// Set if there are logs of Unbound: the resolvers that may ask it.
     unbound: Option<Vec<IpAddr>>,
+    real_time: bool,
 }
 
 impl OpenObserve {
@@ -57,7 +58,24 @@ impl OpenObserve {
             pipelines: Pipelines::new(config, retry)?,
             converter: SqlConverter::new()?,
             unbound: None,
+            real_time: false,
         })
+    }
+
+    /// Checks each lookup in Pi-hole as it arrives, for the rules where that is
+    /// possible and worth it. Those run in one pipeline that all of Pi-hole's logs
+    /// go through, so this is off unless it is asked for.
+    #[must_use]
+    pub fn with_real_time(mut self, real_time: bool) -> Self {
+        self.real_time = real_time;
+        self
+    }
+
+    /// The name of a pipeline that is not from log-sentry and already checks
+    /// Pi-hole's logs in real time. OpenObserve allows only one, so the rules then
+    /// stay on their schedule.
+    pub async fn other_real_time_pipeline(&self) -> Result<Option<String>, HttpError> {
+        self.pipelines.other_real_time().await
     }
 
     /// Also looks at what devices asked Unbound without going through Pi-hole,
@@ -140,9 +158,9 @@ impl DetectionModule for OpenObserve {
 
     fn install<'a>(&'a self, rules: &'a [Rule]) -> ModuleFuture<'a, ()> {
         Box::pin(async move {
-            let scheduled = rules.iter().filter(|rule| schedules(rule));
+            let rules: Vec<&Rule> = rules.iter().filter(|rule| schedules(rule)).collect();
             self.pipelines
-                .install(scheduled)
+                .install(&rules, self.real_time)
                 .await
                 .map_err(ModuleError::other)
         })
