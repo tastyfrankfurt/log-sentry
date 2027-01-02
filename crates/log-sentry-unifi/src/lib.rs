@@ -11,6 +11,7 @@
 mod api;
 mod client;
 mod enforce;
+mod export;
 mod tls;
 
 pub use client::{UniFi, UniFiConfig, UniFiError};

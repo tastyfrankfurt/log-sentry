@@ -43,6 +43,10 @@ impl Firewall for UniFiEnforcer {
     fn layout(&self) -> FirewallFuture<'_, Layout> {
         self.0.layout()
     }
+
+    fn export(&self) -> FirewallFuture<'_, Value> {
+        self.0.export()
+    }
 }
 
 impl Enforcer for UniFiEnforcer {

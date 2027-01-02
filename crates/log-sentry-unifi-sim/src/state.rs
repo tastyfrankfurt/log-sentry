@@ -53,6 +53,8 @@ pub struct State {
     site: String,
     pub zones: Vec<Zone>,
     pub networks: Vec<Network>,
+    /// As the console sends them. Without a value, it does not know the page.
+    pub vpn_servers: Option<Vec<Value>>,
     /// In the order in which they are checked, separately for each pair of
     /// zones. Those of a user come before those of the system.
     policies: Vec<Policy>,
@@ -79,6 +81,7 @@ impl State {
             site: String::new(),
             zones: Vec::new(),
             networks: Vec::new(),
+            vpn_servers: Some(Vec::new()),
             policies: Vec::new(),
             lists: Vec::new(),
             next: 0,
@@ -294,6 +297,14 @@ impl State {
                 let network = self.networks.iter().find(|network| network.id == *id);
                 let network = network.ok_or_else(|| Refusal::not_found("Network"))?;
                 Ok((200, self.network(network, true)))
+            }
+            ("GET", ["vpn", "servers"]) => {
+                let servers = self.vpn_servers.clone();
+                let servers = servers.ok_or_else(|| Refusal::not_found("Page"))?;
+                Ok((200, page(servers, query)?))
+            }
+            ("GET", ["vpn", "site-to-site-tunnels"] | ["acl-rules"]) => {
+                Ok((200, page(Vec::new(), query)?))
             }
             ("GET", ["firewall", "zones"]) => {
                 Ok((200, page(self.zones.iter().map(zone).collect(), query)?))

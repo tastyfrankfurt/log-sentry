@@ -83,3 +83,7 @@ The code is in [wanted.rs](../crates/log-sentry-control/src/wanted.rs), [blockin
 ## Checking the setup
 
 `sentry-cli control check` uses the same settings and the same reads from the gateway, but not OpenObserve. It shows the zones, where rules would go among your own, and which of your rules would let traffic go around the lists.
+
+## Exporting the setup
+
+`sentry-cli control export` prints the zones, networks, lists and rules of the gateway as JSON. It needs neither OpenObserve nor `control.local.yaml`, and it only reads. Only fields with a name that log-sentry knows are copied, so a password or key does not get into the output. The code is in [export.rs](../crates/log-sentry-unifi/src/export.rs).
