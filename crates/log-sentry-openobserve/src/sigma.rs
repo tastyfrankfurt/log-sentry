@@ -77,11 +77,26 @@ pub(crate) fn direct_lookups(allowed: &[IpAddr]) -> String {
 /// The lookups in Pi-hole, together with those sent straight to Unbound.
 pub(crate) fn all_lookups(allowed: &[IpAddr]) -> String {
     format!(
-        "(SELECT _timestamp, action, client, domain, qtype FROM {} UNION ALL {}) \
-         WHERE action = 'query'",
-        Stream::Pihole.source(),
+        "({}{}) WHERE action = 'query'",
+        pihole_part(),
         direct_lookups(allowed)
     )
+}
+
+fn pihole_part() -> String {
+    format!(
+        "SELECT _timestamp, action, client, domain, qtype FROM {} UNION ALL ",
+        Stream::Pihole.source()
+    )
+}
+
+/// The same search with only the lookups sent straight to Unbound, or `None` if
+/// it does not look at those.
+pub(crate) fn without_pihole(search: &str) -> Option<String> {
+    let part = pihole_part();
+    search
+        .contains(&part)
+        .then(|| search.replace(&format!("({part}"), "("))
 }
 
 /// A search without its comments and line breaks.

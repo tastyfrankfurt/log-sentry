@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -68,6 +69,8 @@ struct World {
     pipelines: Vec<Value>,
     /// Microsoft's files, by the end of their path.
     sentinel: Vec<(String, String)>,
+    /// The functions in OpenObserve, by name.
+    functions: BTreeMap<String, String>,
     changes: Vec<String>,
     written: Vec<Value>,
     ranges: Vec<(i64, i64)>,
@@ -125,13 +128,18 @@ impl World {
                 .set_body_json(answer)
                 .set_delay(self.delay);
         }
+        if path.starts_with("/api/default/functions") {
+            return self.answer_about_functions(request, &body);
+        }
         if request.method.as_str() == "GET" {
             return ResponseTemplate::new(200).set_body_json(json!({ "list": self.pipelines }));
         }
         let name = |pipeline: &Value| pipeline["name"].as_str().unwrap().to_owned();
         let key = body["pipeline_id"].as_str().unwrap_or_default();
         let mut stored = body.clone();
-        stored["source"] = body["nodes"][0]["data"].clone();
+        if body["nodes"][0]["data"]["node_type"] == "query" {
+            stored["source"] = body["nodes"][0]["data"].clone();
+        }
         if self
             .refuse
             .is_some_and(|text| body.to_string().contains(text))
@@ -158,6 +166,32 @@ impl World {
         ResponseTemplate::new(200).set_body_json(json!({ "code": 200 }))
     }
 
+    fn answer_about_functions(&mut self, request: &Request, body: &Value) -> ResponseTemplate {
+        let name = body["name"].as_str().unwrap_or_default().to_owned();
+        let text = body["function"].as_str().unwrap_or_default().to_owned();
+        match request.method.as_str() {
+            "GET" => {
+                let list: Vec<Value> = self
+                    .functions
+                    .iter()
+                    .map(|(name, text)| json!({ "name": name, "function": text }))
+                    .collect();
+                return ResponseTemplate::new(200).set_body_json(json!({ "list": list }));
+            }
+            "DELETE" => {
+                let name = request.url.path().rsplit('/').next().unwrap();
+                self.functions.remove(name).unwrap();
+            }
+            _ if self.refuse.is_some_and(|refused| text.contains(refused)) => {
+                return ResponseTemplate::new(400).set_body_json(json!({ "message": "no" }));
+            }
+            _ => {
+                self.functions.insert(name, text);
+            }
+        }
+        ResponseTemplate::new(200).set_body_json(json!({ "code": 200 }))
+    }
+
     fn installed(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self
             .pipelines
@@ -172,8 +206,15 @@ impl World {
 struct Setup {
     world: Arc<Mutex<World>>,
     updater: Updater,
-    _server: MockServer,
-    _state: TempDir,
+    server: MockServer,
+    state: TempDir,
+}
+
+impl Setup {
+    /// The same updater, with the setting for real-time rules on or off.
+    fn with_real_time(&self, real_time: bool) -> Updater {
+        updater_with(&self.server.uri(), self.state.path(), false, real_time)
+    }
 }
 
 async fn setup(files: &[(String, String)]) -> Setup {
@@ -195,12 +236,16 @@ async fn setup_with(files: &[(String, String)], sentinel: bool) -> Setup {
     Setup {
         world,
         updater: updater(&server.uri(), state.path(), sentinel),
-        _server: server,
-        _state: state,
+        server,
+        state,
     }
 }
 
 fn updater(uri: &str, state: &Path, sentinel: bool) -> Updater {
+    updater_with(uri, state, sentinel, false)
+}
+
+fn updater_with(uri: &str, state: &Path, sentinel: bool, real_time: bool) -> Updater {
     let config = OpenObserveConfig {
         url: uri.to_owned(),
         org: "default".into(),
@@ -225,7 +270,9 @@ fn updater(uri: &str, state: &Path, sentinel: bool) -> Updater {
         },
         ..UpdaterOptions::default()
     };
-    let module = OpenObserve::new(&config, options.retry.clone()).unwrap();
+    let module = OpenObserve::new(&config, options.retry.clone())
+        .unwrap()
+        .with_real_time(real_time);
     Updater::new(sources, Arc::new(module), options, state)
 }
 
@@ -1163,4 +1210,109 @@ async fn a_rule_that_looks_back_runs_once_a_day() {
     let report = setup.updater.update(NOW, true).await.unwrap();
     assert!(report.short_of_logs.is_empty());
     assert_eq!(report.noisy.len(), 1);
+}
+
+const REAL_TIME: &str = "log_sentry_realtime";
+
+#[tokio::test]
+async fn serious_rules_move_to_the_real_time_pipeline_and_back() {
+    let setup = setup(&[
+        rule(1, "high", "one"),
+        rule(2, "medium", "two"),
+        rule(3, "critical", "three"),
+    ])
+    .await;
+    setup.updater.update(NOW, false).await.unwrap();
+    setup.world.lock().unwrap().changes.clear();
+
+    let live = setup.with_real_time(true);
+    live.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.installed(), [REAL_TIME, &name(2)]);
+        // A rule is never without a pipeline.
+        assert_eq!(world.changes[0], format!("add {REAL_TIME}"));
+        let text = &world.functions[REAL_TIME];
+        assert!(text.contains(&id(1)) && text.contains(&id(3)) && !text.contains(&id(2)));
+        world.changes.clear();
+    }
+
+    // The same again changes nothing, and turning a rule off only changes the function.
+    live.update(NOW, false).await.unwrap();
+    live.disable(&id(1)).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.changes, [] as [&str; 0]);
+        assert!(!world.functions[REAL_TIME].contains(&id(1)));
+        // Someone removed the way back, which would lose the logs.
+        let pipeline = world.pipelines.iter_mut().find(|p| p["name"] == REAL_TIME);
+        pipeline.unwrap()["edges"].as_array_mut().unwrap().pop();
+    }
+    live.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.changes, [format!("change {REAL_TIME}")]);
+        world.changes.clear();
+    }
+
+    setup.updater.update(NOW, false).await.unwrap();
+    let world = setup.world.lock().unwrap();
+    assert_eq!(world.installed(), [&name(2), &name(3)]);
+    assert_eq!(world.changes[0], format!("add {}", name(3)));
+    assert!(world.functions.is_empty());
+}
+
+#[tokio::test]
+async fn rules_stay_on_their_schedule_if_real_time_is_not_possible() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    let live = setup.with_real_time(true);
+    let foreign = json!({ "pipeline_id": "x", "name": "mine", "version": 1, "enabled": true,
+        "source": { "source_type": "realtime", "stream_name": "pihole", "stream_type": "logs" } });
+    setup.world.lock().unwrap().pipelines.push(foreign.clone());
+
+    live.update(NOW, false).await.unwrap();
+    {
+        let mut world = setup.world.lock().unwrap();
+        assert_eq!(world.installed(), [&name(1), &name(2), "mine"]);
+        assert_eq!(world.pipelines[0], foreign);
+        assert!(world.functions.is_empty());
+        world.pipelines.remove(0);
+        // OpenObserve does not accept the function.
+        world.refuse = Some("ResultArray");
+    }
+    live.update(NOW, false).await.unwrap();
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [&name(1), &name(2)]
+    );
+}
+
+#[tokio::test]
+async fn what_the_user_turned_off_stays_off_in_real_time() {
+    let setup = setup(&[rule(1, "high", "one"), rule(2, "high", "two")]).await;
+    setup.updater.update(NOW, false).await.unwrap();
+    let turn_off = |wanted: &str| {
+        let mut world = setup.world.lock().unwrap();
+        let found = world.pipelines.iter_mut().find(|p| p["name"] == wanted);
+        found.unwrap()["enabled"] = false.into();
+    };
+    let is_on = |wanted: &str| {
+        let world = setup.world.lock().unwrap();
+        let found = world.pipelines.iter().find(|p| p["name"] == wanted);
+        found.unwrap()["enabled"] == true
+    };
+    turn_off(&name(1));
+
+    let live = setup.with_real_time(true);
+    live.update(NOW, false).await.unwrap();
+    assert!(!is_on(&name(1)) && is_on(REAL_TIME));
+    assert!(!setup.world.lock().unwrap().functions[REAL_TIME].contains(&id(1)));
+
+    turn_off(REAL_TIME);
+    live.update(NOW, false).await.unwrap();
+    assert!(!is_on(REAL_TIME));
+    assert_eq!(
+        setup.world.lock().unwrap().installed(),
+        [REAL_TIME, &name(1)]
+    );
 }

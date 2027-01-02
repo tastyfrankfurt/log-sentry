@@ -109,9 +109,13 @@ fn config() -> OpenObserveConfig {
     }
 }
 
+/// Held by the tests that install rules, because each removes those of the other.
+static INSTALLED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "needs a throwaway OpenObserve"]
 async fn rules_run_in_a_real_openobserve() {
+    let _installed = INSTALLED.lock().await;
     let config = config();
     let logs = OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -195,6 +199,145 @@ async fn rules_run_in_a_real_openobserve() {
     module.install(&[]).await.unwrap();
     let status = module.status(&rules).await.unwrap();
     assert_eq!(status, vec![RuleStatus::Missing; rules.len()]);
+}
+
+/// All of Pi-hole's logs go through the real-time pipeline, so none may get lost
+/// or change.
+#[tokio::test]
+#[ignore = "needs a throwaway OpenObserve"]
+async fn lookups_are_checked_as_they_arrive() {
+    const PHONE: &str = "192.168.7.9";
+    let _installed = INSTALLED.lock().await;
+    let config = config();
+    let logs = OpenObserveClient::new(&config, OpenObserveOptions::default()).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_micros()).unwrap();
+    let time = now - 3 * HOUR;
+    let range = TimeRange {
+        start: now - 4 * HOUR,
+        end: now + HOUR,
+    };
+
+    let converter = SqlConverter::new().unwrap();
+    let selection = |value: &str| format!("  a:\n    {value}\n  condition: a\n");
+    let mut files = vec![
+        sigma(20, "dns", &selection("query|endswith: .live.example")),
+        sigma(21, "dns", &selection("query|contains: 'x\"{{ .client }}'")),
+        sigma(22, "dns", &selection("query|contains: both.live")),
+    ];
+    // Text that means something in the function's language.
+    files[0].text = files[0]
+        .text
+        .replace("Rule 20", "'It''s \"{{ .client }}\" \\ # \u{e9}'");
+    let archive = Archive {
+        commit: "c".into(),
+        files,
+    };
+    let rules = convert(&archive, &converter).rules;
+    assert_eq!(rules.len(), 3);
+
+    // The same lines, with the pipeline and without it.
+    let rows = |run: &str| {
+        let row = |extra: serde_json::Value| {
+            let mut row = json!({ "_timestamp": time, "action": "query", "client": PHONE,
+                "domain": "plain.example", "qtype": "A", "run": run });
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            row
+        };
+        vec![
+            row(json!({ "line": 1, "domain": "A.Both.Live.example" })),
+            row(json!({ "line": 2, "domain": "x\"{{ .client }}.example" })),
+            row(json!({ "line": 3 })),
+            row(json!({ "line": 4, "action": "reply", "domain": "b.live.example" })),
+            row(json!({ "line": 5, "domain": null })),
+            row(json!({ "line": 6, "client": null, "nested": { "a": [1, { "b": 2.5 }] } })),
+            row(json!({ "line": 7, "domain": "", "qtype": "\u{e9} 'x' {{ .a }}" })),
+        ]
+    };
+    logs.write("pihole", &rows("before")).await.unwrap();
+    let module = OpenObserve::new(&config, RetryPolicy::default())
+        .unwrap()
+        .with_real_time(true);
+    module.install(&rules).await.unwrap();
+    module.install(&rules).await.unwrap();
+    assert_eq!(module.other_real_time_pipeline().await.unwrap(), None);
+    let status = module.status(&rules).await.unwrap();
+    assert_eq!(status, vec![RuleStatus::Running; 3]);
+    // OpenObserve takes a moment to use a new pipeline.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    logs.write("pihole", &rows("during")).await.unwrap();
+    // A sender can leave out the time.
+    let mut without_time = rows("no time");
+    without_time.truncate(1);
+    without_time[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("_timestamp");
+    logs.write("pihole", &without_time).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let stored = async |run: &str| {
+        let sql = format!("SELECT * FROM \"pihole\" WHERE run = '{run}' ORDER BY line");
+        let mut rows = logs.search(&sql, range, 50).await.unwrap().rows;
+        for row in &mut rows {
+            row.remove("run");
+        }
+        rows
+    };
+    let before = stored("before").await;
+    assert_eq!(before.len(), 7);
+    assert_eq!(stored("during").await, before);
+    assert_eq!(stored("no time").await.len(), 1);
+
+    let sql = format!("SELECT * FROM \"sigma_alerts\" WHERE device = '{PHONE}'");
+    let found = logs.search(&sql, range, 50).await.unwrap().rows;
+    let of = |rule: u8, old: bool| {
+        found
+            .iter()
+            .filter(|row| row["rule_id"] == id(rule))
+            .filter(|row| (row["_timestamp"] == time) == old)
+            .collect::<Vec<_>>()
+    };
+    // One line can match two rules.
+    for rule in [20, 22] {
+        assert_eq!((of(rule, true).len(), of(rule, false).len()), (1, 1));
+        let late = of(rule, false)[0]["last_seen"].as_i64().unwrap();
+        assert!(late >= now, "{late}");
+    }
+    assert_eq!((of(21, true).len(), of(21, false).len()), (1, 0));
+    // They look like the matches of the scheduled search.
+    for rule in &rules {
+        let wanted = module.search(
+            rule,
+            TimeRange {
+                end: now - HOUR,
+                ..range
+            },
+            50,
+        );
+        let wanted = wanted.await.unwrap();
+        let wanted: Vec<_> = wanted.iter().filter(|row| row["device"] == PHONE).collect();
+        let number = rule.id[34..].to_owned();
+        let live = of(u8::from_str_radix(&number, 16).unwrap(), true);
+        assert_eq!(wanted.len(), 1);
+        for (key, value) in wanted[0] {
+            // The lines from before the pipeline are counted here too.
+            if key != "matches" {
+                assert_eq!(&live[0][key], value, "{key}");
+            }
+        }
+    }
+
+    // Without the setting, the rules go back to their schedule.
+    let scheduled = OpenObserve::new(&config, RetryPolicy::default()).unwrap();
+    scheduled.install(&rules).await.unwrap();
+    let status = scheduled.status(&rules).await.unwrap();
+    assert_eq!(status, vec![RuleStatus::Running; 3]);
+    scheduled.install(&[]).await.unwrap();
+    let status = scheduled.status(&rules).await.unwrap();
+    assert_eq!(status, vec![RuleStatus::Missing; 3]);
 }
 
 /// The lines of a firewall rule only say in the rule's name what happened.

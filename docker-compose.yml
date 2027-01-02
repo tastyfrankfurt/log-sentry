@@ -91,6 +91,8 @@ services:
       LOG_SENTRY_OWN_LISTS: /lists.yaml
       # With logs of Unbound, the rules also look at lookups that skip Pi-hole.
       LOG_SENTRY_ALLOWED_RESOLVERS: ${LOG_SENTRY_ALLOWED_RESOLVERS:-}
+      # All of Pi-hole's logs go through one pipeline if this is on. See the README.
+      LOG_SENTRY_REALTIME_RULES: ${LOG_SENTRY_REALTIME_RULES:-false}
       OPENOBSERVE_RULES_USER: ${OPENOBSERVE_RULES_USER:-}
       OPENOBSERVE_RULES_PASSWORD_FILE: /run/secrets/openobserve_rules_password
     secrets: [openobserve_rules_password]

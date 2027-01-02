@@ -102,7 +102,7 @@ This needs Unbound's own log of lookups in a stream called `unbound`, which its 
 
 `sentry-cli rules` keeps [Sigma](https://github.com/SigmaHQ/sigma) rules running in OpenObserve. Once a week it downloads the current rules, turns those that fit the logs into SQL, tries them on the last 7 days of logs and installs the ones that pass. OpenObserve then runs most rules every 15 minutes and writes the matches to the `sigma_alerts` stream.
 
-The rules are scheduled pipelines, because an OpenObserve alert cannot write to a stream on a private address by default. They have names that start with `log_sentry_sigma_`, and log-sentry leaves all other pipelines alone.
+The rules are scheduled pipelines, because an OpenObserve alert cannot write to a stream on a private address by default. They have names that start with `log_sentry_sigma_`, and log-sentry leaves all other pipelines alone. The serious rules for DNS can also [run in real time](#rules-in-real-time).
 
 Put the password in `secrets/openobserve_rules_password`, add the settings to `.env`, and look at what would be installed before you start it:
 
@@ -139,6 +139,28 @@ Run the other commands in the running container, for example `docker compose exe
 
 The Sigma rules keep their own licence, the [Detection Rule License](https://github.com/SigmaHQ/Detection-Rule-License). Each match names the rule and its authors, as that licence requires.
 
+### Rules in real time
+
+A scheduled rule can store a match up to 17 minutes after it happened. With `LOG_SENTRY_REALTIME_RULES=true`, OpenObserve checks each lookup in Pi-hole's logs as it arrives, for the rules where that makes sense. It is off by default, because all of Pi-hole's logs then go through one pipeline.
+
+Put the setting in `.env`, start the service again, and install the rules:
+
+```sh
+docker compose --profile rules up -d rules
+docker compose exec rules /sentry-cli rules update
+```
+
+- **Which rules:** Sigma's DNS rules of high and critical level that look at a single lookup, and Microsoft's rule about Ngrok. In January 2027, those were 13 and 1. All other rules stay on their schedule, because they count or compare many lines, or also match in normal use.
+- **Your logs:** the pipeline is called `log_sentry_realtime`. It sends every line straight back to `pihole`, and a copy to a function with the same name that checks it. Do not remove the way back, because OpenObserve would then throw the logs away. `rules update` repairs it, but lines from before that are lost.
+- **Only one is possible:** OpenObserve allows one real-time pipeline for each stream. If `pihole` already has one that is not from log-sentry, it is not touched, and all rules stay on their schedule. `rules update --dry-run` tells you if that is so.
+- **More rows:** every matching lookup is a row of its own in `sigma_alerts`, without the limit of 100 for each run.
+- **Lookups sent straight to Unbound** are still checked every 15 minutes, or every hour for the rule about Ngrok.
+- **The review is not faster.** `sentry-cli run` still reads the matches once an hour.
+- **To go back,** set it to `false` and do the same two steps. The rules get their schedule back before the pipeline is removed. Do this before you install a version of log-sentry older than this setting, because that one does not know the pipeline.
+- **Turned off in OpenObserve:** if you turn the pipeline off there, all of its rules are off.
+
+This was tested with made-up logs on OpenObserve 1.3.0, where the rules matched the same names as their scheduled searches and the stored logs did not change. It has not been tested on a real network yet.
+
 ### Microsoft Sentinel's rules
 
 log-sentry also downloads two of Microsoft's sets of rules: [Network Session Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Network%20Session%20Essentials) for network connections and [DNS Essentials](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/DNS%20Essentials) for lookups. They are under the MIT licence. It checks for changes once a day. It translates the parts of their query language that it knows into SQL, and skips and lists every rule that needs anything else. In December 2026, five of the nine rules for connections and five of the nine for DNS could be used:
@@ -156,7 +178,7 @@ log-sentry also downloads two of Microsoft's sets of rules: [Network Session Ess
 | Potential DGA, static threshold | A device that looked up more than 100 names that don't exist in the last day, but on none of the nine days before. Malware does this if it makes up names until it finds its owner's server. |
 | Rare client with many reverse DNS lookups | A device that asked for the names of more than 10 addresses in the last day, but on none of the nine days before. Programs that scan a network do this. |
 
-- **OpenObserve runs them once an hour**, each time on the hour before. The last two are different.
+- **OpenObserve runs them once an hour**, each time on the hour before. The last two are different, and the one about Ngrok can [run in real time](#rules-in-real-time).
 - **The last two compare the last day with the nine days before.** The `rules` service runs them once a day. They need at least three earlier days with lookups in OpenObserve, and wait until there are that many. With fewer than nine days they still run, but may report a device that does this regularly. `rules update` says how many days it found. If OpenObserve deletes your `pihole` logs sooner, keep them for at least 10 days.
 - **Slow beacons:** Microsoft's beaconing rule needs more than 15 connections in an hour, and misses devices that make other connections in between. So log-sentry also installs a changed version, "counted per day". It runs once a day, at midnight UTC, and looks at the time between connections with the same address and port. That finds connections up to about 90 minutes apart. Neither version finds malware that varies its timing.
 - **The rules for connections only see what UniFi logs.** Beaconing needs logging for allowed internet traffic, and the rules about internet addresses need logging for blocked traffic from the internet.
@@ -611,6 +633,7 @@ The first digest seen for a model is saved. If it changes later, both commands w
 | `OPENOBSERVE_RULES_PASSWORD_FILE` or `OPENOBSERVE_RULES_PASSWORD` | none, needed by `rules` |
 | `LOG_SENTRY_RULES_SOURCE` | the main branch of Sigma on GitHub |
 | `LOG_SENTRY_SENTINEL_RULES`, `LOG_SENTRY_SPAMHAUS_DROP` | `true` |
+| `LOG_SENTRY_REALTIME_RULES` | `false`. `true` checks Pi-hole's lookups [as they arrive](#rules-in-real-time) |
 | `LOG_SENTRY_LISTS` | `dshield,cins,emerging-threats,firehol,hagezi,hagezi-dns,hagezi-dns-addresses` |
 | `LOG_SENTRY_OWN_LISTS` | none. A YAML file with [your own lists](#your-own-lists) |
 | `LOG_SENTRY_REPLAY_DNS` | none, needed by `replay` |
